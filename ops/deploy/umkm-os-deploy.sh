@@ -41,7 +41,9 @@ done < <(tar -tzf "$ARCHIVE")
 tar -xzf "$ARCHIVE" -C "$RELEASE_DIR"
 (
   cd "$RELEASE_DIR"
-  [[ -s umkm-os-backend && -s umkm-selftest && -s SHA256SUMS && -s build-info.json ]] || fail "artifact is incomplete"
+  for file in umkm-os-backend umkm-selftest SHA256SUMS build-info.json; do
+    [[ -f "$file" && ! -L "$file" && -s "$file" ]] || fail "artifact file is missing or not regular: $file"
+  done
   sha256sum -c SHA256SUMS
   grep -Fq "\"commit\":\"$SHA\"" build-info.json || fail "build metadata commit mismatch"
 )
@@ -50,6 +52,19 @@ chgrp -R umkm-os "$RELEASE_DIR"
 chmod 2750 "$RELEASE_DIR"
 chmod 0550 "$RELEASE_DIR/umkm-os-backend" "$RELEASE_DIR/umkm-selftest"
 chmod 0440 "$RELEASE_DIR/SHA256SUMS" "$RELEASE_DIR/build-info.json"
+# The release is now complete and verified. Do not let later activation errors
+# trigger cleanup of a release that may already be referenced by current.
+trap - ERR
+
+wait_for_health() {
+  for attempt in $(seq 1 30); do
+    if curl --silent --show-error --fail --max-time 2 "$HEALTH_URL" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
 
 OLD_TARGET=""
 if [[ -L "$CURRENT_LINK" ]]; then
@@ -68,6 +83,7 @@ rollback() {
     ln -s "$OLD_TARGET" "$rollback_link"
     mv -Tf "$rollback_link" "$CURRENT_LINK"
     sudo -n /usr/bin/systemctl restart "$SYSTEMD_UNIT"
+    wait_for_health || fail "previous release was restored but did not become healthy"
   else
     rm -f "$CURRENT_LINK"
     sudo -n /usr/bin/systemctl stop "$SYSTEMD_UNIT" || true
@@ -79,22 +95,16 @@ if ! sudo -n /usr/bin/systemctl restart "$SYSTEMD_UNIT"; then
   fail "systemd restart failed"
 fi
 
-HEALTHY=0
-for attempt in $(seq 1 30); do
-  if curl --silent --show-error --fail --max-time 2 "$HEALTH_URL" >/dev/null 2>&1; then
-    HEALTHY=1
-    break
-  fi
-  sleep 2
-done
-
-if [[ "$HEALTHY" -ne 1 ]]; then
+if ! wait_for_health; then
   rollback
   fail "API did not become healthy within 60 seconds"
 fi
 
 # Enable boot-time startup only after the first successful health check.
-sudo -n /usr/bin/systemctl enable "$SYSTEMD_UNIT"
+if ! sudo -n /usr/bin/systemctl enable "$SYSTEMD_UNIT"; then
+  rollback
+  fail "could not enable backend service at boot"
+fi
 
 rm -f "$ARCHIVE"
 ACTIVE_RELEASE="$(readlink -f "$CURRENT_LINK")"
