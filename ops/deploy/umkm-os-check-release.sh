@@ -100,11 +100,11 @@ wait_for_health() {
 }
 
 if [[ "$ACTIVE_SHA" == "$SHA" ]]; then
-  if wait_for_health; then
-    exit 0
+  if ! wait_for_health; then
+    sudo -n /usr/bin/systemctl restart umkm-os-backend.service
+    wait_for_health || exit 7
   fi
-  sudo -n /usr/bin/systemctl restart umkm-os-backend.service
-  wait_for_health || exit 7
+  sudo -n /usr/bin/systemctl enable umkm-os-backend.service
   exit 0
 fi
 
