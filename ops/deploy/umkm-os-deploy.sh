@@ -19,7 +19,11 @@ SHA="${1:-}"
 ARCHIVE="$INCOMING_DIR/umkm-os-$SHA.tar.gz"
 RELEASE_DIR="$RELEASES_DIR/$SHA"
 [[ -s "$ARCHIVE" ]] || fail "artifact not found: $ARCHIVE"
-[[ ! -e "$RELEASE_DIR" ]] || fail "release already exists: $SHA"
+if [[ -e "$RELEASE_DIR" ]]; then
+  ACTIVE_TARGET="$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)"
+  [[ "$ACTIVE_TARGET" != "$RELEASE_DIR" ]] || fail "release is already active: $SHA"
+  rm -rf -- "$RELEASE_DIR"
+fi
 
 mkdir -m 2750 "$RELEASE_DIR"
 cleanup_failed_release() {
