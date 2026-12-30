@@ -93,6 +93,9 @@ if [[ "$HEALTHY" -ne 1 ]]; then
   fail "API did not become healthy within 60 seconds"
 fi
 
+# Enable boot-time startup only after the first successful health check.
+sudo -n /usr/bin/systemctl enable "$SYSTEMD_UNIT"
+
 rm -f "$ARCHIVE"
 ACTIVE_RELEASE="$(readlink -f "$CURRENT_LINK")"
 while IFS= read -r old_release; do
