@@ -81,6 +81,16 @@ func Port() string { return Get("PORT", "8080") }
 func DatabaseURL() string {
 	return Get("DATABASE_URL", "postgres://umkm:umkm@localhost:5432/umkmos?sslmode=disable")
 }
+
+// AutoMigrate mengendalikan DDL saat proses backend mulai.
+// Default false: schema produksi dikelola secara eksplisit melalui Supabase CLI.
+// Aktifkan hanya untuk database lokal/CI yang terisolasi.
+func AutoMigrate() bool { return Get("DB_AUTO_MIGRATE", "false") == "true" }
+
+// AutoSeed mengendalikan bootstrap outlet dan akun awal.
+// Default false agar restart/redeploy tidak membuat atau mengubah akun produksi.
+func AutoSeed() bool { return Get("DB_AUTO_SEED", "false") == "true" }
+
 func JWTSecret() string    { return Get("JWT_SECRET", "") }
 func JWTExpiresHours() int { return GetInt("JWT_EXPIRES_H", 24) }
 func ClientURL() string    { return Get("CLIENT_URL", "http://localhost:3000") }
