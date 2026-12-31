@@ -6,11 +6,11 @@ import { EyeOff, KeyRound } from "lucide-react";
 
 // TAB 4 UMKM2Shell: LINGKUNGAN (env) — rahasia otomatis termask;
 // membuka satu kunci = konfirmasi eksplisit (jejak audit di backend).
-const API = process.env.API_URL ?? "http://localhost:8080";
+const API = "/api/go";
 
 type Entri = { key: string; value: string; rahasia: boolean };
 
-export function TabEnv({ goToken }: { goToken: string }) {
+export function TabEnv() {
   const [env, setEnv] = useState<Entri[]>([]);
   const [saring, setSaring] = useState("");
   const [pesan, setPesan] = useState<string | null>(null);
@@ -20,8 +20,7 @@ export function TabEnv({ goToken }: { goToken: string }) {
   const muat = useCallback(
     async (buka: string) => {
       const res = await fetch(
-        `${API}/api/v1/shell/env${buka ? `?buka=${encodeURIComponent(buka)}` : ""}`,
-        { headers: { Authorization: `Bearer ${goToken}` } },
+        `${API}/shell/env${buka ? `?buka=${encodeURIComponent(buka)}` : ""}`,
       );
       const json = (await res.json()) as {
         success: boolean;
@@ -35,7 +34,7 @@ export function TabEnv({ goToken }: { goToken: string }) {
       setEnv(json.data.env);
       setPesan(null);
     },
-    [goToken],
+    [],
   );
 
   useEffect(() => {

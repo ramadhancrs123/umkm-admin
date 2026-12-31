@@ -5,7 +5,7 @@ import { Ban, RefreshCw } from "lucide-react";
 
 // TAB 2 UMKM2Shell: MANAJER PROSES.
 // GET /shell/proc · POST /shell/proc/sinyal (TERM/INT/KILL).
-const API = process.env.API_URL ?? "http://localhost:8080";
+const API = "/api/go";
 
 type Proc = {
   pid: number;
@@ -27,7 +27,7 @@ type Stat = {
   uptime_s: number;
 };
 
-export function TabProses({ goToken }: { goToken: string }) {
+export function TabProses() {
   const [proses, setProses] = useState<Proc[]>([]);
   const [stat, setStat] = useState<Stat | null>(null);
   const [pidSendiri, setPidSendiri] = useState<number>(0);
@@ -35,8 +35,7 @@ export function TabProses({ goToken }: { goToken: string }) {
   const [saring, setSaring] = useState("");
 
   const muat = useCallback(async () => {
-    const res = await fetch(`${API}/api/v1/shell/proc`, {
-      headers: { Authorization: `Bearer ${goToken}` },
+    const res = await fetch(`${API}/shell/proc`, {
     });
     const json = (await res.json()) as {
       success: boolean;
@@ -51,17 +50,16 @@ export function TabProses({ goToken }: { goToken: string }) {
     setStat(json.data.stat_sistem);
     setPidSendiri(json.data.pid_sendiri);
     setPesan(null);
-  }, [goToken]);
+  }, []);
 
   useEffect(() => {
     void muat();
   }, [muat]);
 
   const sinyal = async (pid: number, sig: number) => {
-    const res = await fetch(`${API}/api/v1/shell/proc/sinyal`, {
+    const res = await fetch(`${API}/shell/proc/sinyal`, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${goToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ pid, sinyal: sig }),

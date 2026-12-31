@@ -63,7 +63,7 @@ export default async function PengaturanPage() {
             </p>
           </div>
         </header>
-        <PengaturanClient baris={pengaturan} goToken={goToken} />
+        <PengaturanClient baris={pengaturan} />
       </div>
     </AppShell>
   );

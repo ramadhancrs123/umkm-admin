@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ type Product struct {
 	ID        int64             `json:"id"`
 	Name      string            `json:"name"`
 	SKU       *string           `json:"sku"`
+	Barcode   string            `json:"barcode"`
 	Category  string            `json:"category"`
 	Price     int64             `json:"price"`
 	Cost      int64             `json:"cost"`
@@ -38,7 +40,7 @@ type Product struct {
 	UpdatedAt time.Time         `json:"updated_at"`
 }
 
-const productColumns = `id, name, sku, category, price, cost, stock, min_stock, unit, is_active, created_at, updated_at`
+const productColumns = `id, name, sku, COALESCE(barcode, ''), category, price, cost, stock, min_stock, unit, is_active, created_at, updated_at`
 
 // Era pra-multi-outlet: DEVELOPER diperlakukan setara OWNER untuk
 // melihat produk nonaktif dan memakai parameter ?all=true.
@@ -68,7 +70,7 @@ func ListProducts(w http.ResponseWriter, r *http.Request) {
 
 	if s := strings.TrimSpace(q.Get("search")); s != "" {
 		args = append(args, "%"+s+"%")
-		where = append(where, fmt.Sprintf("(name ILIKE $%d OR sku ILIKE $%d)", len(args), len(args)))
+		where = append(where, fmt.Sprintf("(name ILIKE $%d OR sku ILIKE $%d OR barcode ILIKE $%d)", len(args), len(args), len(args)))
 	}
 	if cat := strings.TrimSpace(q.Get("category")); cat != "" {
 		args = append(args, cat)
@@ -95,7 +97,7 @@ func ListProducts(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var p Product
 		p.Images = []ProductImageRef{}
-		if err := rows.Scan(&p.ID, &p.Name, &p.SKU, &p.Category, &p.Price, &p.Cost,
+		if err := rows.Scan(&p.ID, &p.Name, &p.SKU, &p.Barcode, &p.Category, &p.Price, &p.Cost,
 			&p.Stock, &p.MinStock, &p.Unit, &p.IsActive, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			Err(w, http.StatusInternalServerError, "Gagal membaca data produk")
 			return
@@ -153,7 +155,7 @@ func GetProduct(w http.ResponseWriter, r *http.Request) {
 	p.Images = []ProductImageRef{}
 	if err := db.Pool.QueryRow(r.Context(),
 		`SELECT `+productColumns+` FROM products WHERE id = $1 AND outlet_id = $2`, id, outletID,
-	).Scan(&p.ID, &p.Name, &p.SKU, &p.Category, &p.Price, &p.Cost,
+	).Scan(&p.ID, &p.Name, &p.SKU, &p.Barcode, &p.Category, &p.Price, &p.Cost,
 		&p.Stock, &p.MinStock, &p.Unit, &p.IsActive, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		Err(w, http.StatusNotFound, "Produk tidak ditemukan")
 		return
@@ -169,6 +171,7 @@ func GetProduct(w http.ResponseWriter, r *http.Request) {
 type ProductPayload struct {
 	Name     string `json:"name"`
 	SKU      string `json:"sku"`
+	Barcode  string `json:"barcode"`
 	Category string `json:"category"`
 	Price    int64  `json:"price"`
 	Cost     int64  `json:"cost"`
@@ -181,6 +184,7 @@ func validateProductPayload(req *ProductPayload) (string, bool) {
 	req.Name = strings.TrimSpace(req.Name)
 	req.Category = strings.TrimSpace(req.Category)
 	req.SKU = strings.TrimSpace(req.SKU)
+	req.Barcode = strings.TrimSpace(req.Barcode)
 	req.Unit = strings.TrimSpace(req.Unit)
 	if req.Category == "" {
 		req.Category = "Umum"
@@ -193,6 +197,9 @@ func validateProductPayload(req *ProductPayload) (string, bool) {
 	}
 	if req.Name == "" {
 		return "Nama produk wajib diisi", false
+	}
+	if len(req.Barcode) > 80 {
+		return "Barcode maksimal 80 karakter", false
 	}
 	if len(req.Unit) > 16 {
 		return "Satuan maksimal 16 karakter", false
@@ -241,19 +248,31 @@ func CreateProduct(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	ctx := r.Context()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		Err(w, http.StatusInternalServerError, "Gagal memulai pembuatan produk")
+		return
+	}
+	defer tx.Rollback(ctx)
+
 	var p Product
 	p.Images = []ProductImageRef{}
-	err := db.Pool.QueryRow(r.Context(), `
-        INSERT INTO products (name, sku, category, price, cost, stock, min_stock, unit, outlet_id)
-        VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9)
+	err = tx.QueryRow(ctx, `
+        INSERT INTO products (name, sku, barcode, category, price, cost, stock, min_stock, unit, outlet_id)
+        VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), $4, $5, $6, $7, $8, $9, $10)
         RETURNING `+productColumns,
-		req.Name, req.SKU, req.Category, req.Price, req.Cost, req.Stock, req.MinStock, req.Unit, outletID,
-	).Scan(&p.ID, &p.Name, &p.SKU, &p.Category, &p.Price, &p.Cost,
+		req.Name, req.SKU, req.Barcode, req.Category, req.Price, req.Cost, req.Stock, req.MinStock, req.Unit, outletID,
+	).Scan(&p.ID, &p.Name, &p.SKU, &p.Barcode, &p.Category, &p.Price, &p.Cost,
 		&p.Stock, &p.MinStock, &p.Unit, &p.IsActive, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			Err(w, http.StatusConflict, "SKU sudah dipakai produk lain")
+			if pgErr.ConstraintName == "idx_products_outlet_barcode" {
+				Err(w, http.StatusConflict, "Barcode sudah digunakan produk lain di outlet ini")
+				return
+			}
+			Err(w, http.StatusConflict, "SKU sudah dipakai produk lain di outlet ini")
 			return
 		}
 		Err(w, http.StatusInternalServerError, "Gagal membuat produk")
@@ -261,9 +280,17 @@ func CreateProduct(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if p.Stock > 0 {
-		_, _ = db.Pool.Exec(r.Context(),
-			`INSERT INTO stock_movements (product_id, type, qty, note, user_id) VALUES ($1, 'IN', $2, $3, $4)`,
-			p.ID, p.Stock, "Stok awal produk", c.UserID)
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO stock_movements (product_id, type, qty, unit_cost, note, user_id)
+			 VALUES ($1, 'IN', $2, $3, $4, $5)`,
+			p.ID, p.Stock, p.Cost, "Stok awal produk", c.UserID); err != nil {
+			Err(w, http.StatusInternalServerError, "Gagal mencatat stok awal produk")
+			return
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		Err(w, http.StatusInternalServerError, "Gagal menyimpan produk")
+		return
 	}
 
 	LogAudit(r, c.UserID, "CREATE_PRODUCT", "product", p.ID, p.Name)
@@ -271,10 +298,9 @@ func CreateProduct(w http.ResponseWriter, r *http.Request) {
 }
 
 // PUT /api/v1/products/{id} (OWNER/DEVELOPER)
-// SKU IMMUTABLE di sini (design asli: SKU tidak pernah berubah setelah
-// dibuat) dan stok boleh diedit langsung dari form produk — sama
-// perilakunya dengan aplikasi sebelumnya. Perubahan stok yang tercatat
-// di kartu stok tetap harus lewat POST /products/{id}/stock.
+// SKU IMMUTABLE dan stok tidak diubah dari form produk. Perubahan stok
+// harus melalui POST /products/{id}/stock supaya setiap perubahan memiliki
+// gerakan stok yang dapat diaudit.
 func UpdateProduct(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
@@ -299,14 +325,19 @@ func UpdateProduct(w http.ResponseWriter, r *http.Request) {
 	p.Images = []ProductImageRef{}
 	err = db.Pool.QueryRow(r.Context(), `
         UPDATE products SET
-            name = $1, category = $2, price = $3, cost = $4,
-            min_stock = $5, stock = $6, unit = $7, updated_at = NOW()
+            name = $1, barcode = NULLIF($2, ''), category = $3, price = $4, cost = $5,
+            min_stock = $6, unit = $7, updated_at = NOW()
         WHERE id = $8 AND outlet_id = $9 AND is_active = TRUE
         RETURNING `+productColumns,
-		req.Name, req.Category, req.Price, req.Cost, req.MinStock, req.Stock, req.Unit, id, outletID,
-	).Scan(&p.ID, &p.Name, &p.SKU, &p.Category, &p.Price, &p.Cost,
+		req.Name, req.Barcode, req.Category, req.Price, req.Cost, req.MinStock, req.Unit, id, outletID,
+	).Scan(&p.ID, &p.Name, &p.SKU, &p.Barcode, &p.Category, &p.Price, &p.Cost,
 		&p.Stock, &p.MinStock, &p.Unit, &p.IsActive, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			Err(w, http.StatusConflict, "Barcode sudah digunakan produk lain di outlet ini")
+			return
+		}
 		Err(w, http.StatusNotFound, "Produk tidak ditemukan")
 		return
 	}
@@ -436,9 +467,10 @@ func AdjustStock(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 
 	var current int
+	var currentCost int64
 	if err := tx.QueryRow(ctx,
-		`SELECT stock FROM products WHERE id = $1 AND outlet_id = $2 AND is_active = TRUE FOR UPDATE`, id, outletID,
-	).Scan(&current); err != nil {
+		`SELECT stock, cost FROM products WHERE id = $1 AND outlet_id = $2 AND is_active = TRUE FOR UPDATE`, id, outletID,
+	).Scan(&current, &currentCost); err != nil {
 		Err(w, http.StatusNotFound, "Produk tidak ditemukan")
 		return
 	}
@@ -457,8 +489,12 @@ func AdjustStock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	newCost := currentCost
+	if req.Type == "IN" && req.UnitCost > 0 && req.Qty > 0 && current+req.Qty > 0 {
+		newCost = int64(math.Round((float64(current)*float64(currentCost) + float64(req.Qty)*float64(req.UnitCost)) / float64(current+req.Qty)))
+	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE products SET stock = $1, updated_at = NOW() WHERE id = $2`, next, id); err != nil {
+		`UPDATE products SET stock = $1, cost = $2, updated_at = NOW() WHERE id = $3 AND outlet_id = $4`, next, newCost, id, outletID); err != nil {
 		Err(w, http.StatusInternalServerError, "Gagal mengubah stok")
 		return
 	}

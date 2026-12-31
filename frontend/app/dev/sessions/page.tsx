@@ -70,8 +70,7 @@ export default async function SesiPage() {
             ...s,
             pendapatan: s.user_agent.slice(0, 60),
           }))}
-          goToken={goToken}
-        />
+          />
       </div>
     </AppShell>
   );

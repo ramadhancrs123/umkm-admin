@@ -254,7 +254,7 @@ func OwnerStok(w http.ResponseWriter, r *http.Request) {
 	// laba kotor 30 hari
 	var omzet, hppTerjual, diskon int64
 	_ = db.Pool.QueryRow(r.Context(), `
-		SELECT COALESCE(SUM(t.total),0), COALESCE(SUM(ti.qty * p.cost),0), COALESCE(SUM(t.discount),0)
+		SELECT COALESCE(SUM(t.total),0), COALESCE(SUM(ti.qty * COALESCE(ti.unit_cost_snapshot, p.cost, 0)),0), COALESCE(SUM(t.discount),0)
 		FROM transactions t
 		LEFT JOIN transaction_items ti ON ti.transaction_id = t.id
 		LEFT JOIN products p ON p.id = ti.product_id
@@ -592,8 +592,8 @@ func KasirBarcodeLookup(w http.ResponseWriter, r *http.Request) {
 	}
 	var p ownerkasir.ProdukRef
 	err := db.Pool.QueryRow(r.Context(), `
-		SELECT id, COALESCE(name,''), COALESCE(sku,''), price, stock
-		FROM products WHERE outlet_id=$1 AND (sku=$2 OR LOWER(sku)=LOWER($2))`,
+		SELECT id, COALESCE(name,''), COALESCE(barcode, sku, ''), price, stock
+		FROM products WHERE outlet_id=$1 AND (barcode=$2 OR sku=$2 OR LOWER(sku)=LOWER($2))`,
 		outletID, kode).Scan(&p.ID, &p.Nama, &p.Barcode, &p.Harga, &p.Stok)
 	if err != nil {
 		Err(w, http.StatusNotFound, "Produk dengan barcode/SKU itu tidak ditemukan")

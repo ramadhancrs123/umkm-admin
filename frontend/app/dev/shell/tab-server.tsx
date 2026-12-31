@@ -14,7 +14,7 @@ import { DialogTeks, DialogTunggu } from "@/components/dialog";
 // TAB 6 UMKM2Shell: KENDALI & PREDIKSI SERVER (run-13, backend 2.4.0).
 // GET /shell/server/kesehatan · GET /shell/server/prediksi ·
 // POST /shell/server/matikan · GET /shell/server/status.
-const API = process.env.API_URL ?? "http://localhost:8080";
+const API = "/api/go";
 
 type Kesehatan = {
   db_hidup: boolean;
@@ -41,7 +41,7 @@ type Prediksi = {
   jumlah_sampel: number;
 };
 
-export function TabServer({ goToken }: { goToken: string }) {
+export function TabServer() {
   const [kes, setKes] = useState<Kesehatan | null>(null);
   const [pred, setPred] = useState<Prediksi | null>(null);
   const [pesan, setPesan] = useState<string | null>(null);
@@ -50,16 +50,14 @@ export function TabServer({ goToken }: { goToken: string }) {
 
   const muat = useCallback(async () => {
     const [rk, rp] = await Promise.all([
-      fetch(`${API}/api/v1/shell/server/kesehatan`, {
-        headers: { Authorization: `Bearer ${goToken}` },
-      }).then((r) => r.json()),
-      fetch(`${API}/api/v1/shell/server/prediksi`, {
-        headers: { Authorization: `Bearer ${goToken}` },
-      }).then((r) => r.json()),
+      fetch(`${API}/shell/server/kesehatan`, {
+        }).then((r) => r.json()),
+      fetch(`${API}/shell/server/prediksi`, {
+        }).then((r) => r.json()),
     ]);
     if (rk.success) setKes(rk.data);
     if (rp.success) setPred(rp.data);
-  }, [goToken]);
+  }, []);
 
   useEffect(() => {
     void muat();
@@ -72,10 +70,9 @@ export function TabServer({ goToken }: { goToken: string }) {
     setDialogMatikan(false);
     setMenyalakanMatikan(true);
     try {
-      const res = await fetch(`${API}/api/v1/shell/server/matikan`, {
+      const res = await fetch(`${API}/shell/server/matikan`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${goToken}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ konfirmasi: "MATIKAN" }),

@@ -138,7 +138,7 @@ export function AppShell({
           subtitle={subtitle}
           onOpenMobileMenu={() => setMobileOpen(true)}
         />
-        <main className="relative z-0 mx-auto w-full max-w-[1680px] flex-1 px-4 pb-6 pt-6 sm:px-6 lg:px-8">
+        <main className="relative z-0 mx-auto w-full min-w-0 max-w-[1680px] flex-1 overflow-x-clip px-4 pb-6 pt-6 sm:px-6 lg:px-8">
           {children}
           <AppFooter outletName={outlet.name} />
         </main>

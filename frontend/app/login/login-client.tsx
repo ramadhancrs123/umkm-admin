@@ -383,7 +383,9 @@ export default function LoginClient({
 
               <motion.div
                 variants={fadeUp}
-                initial="hidden"
+                // Isi utama login harus tetap terlihat pada SSR meski
+                // JavaScript/HMR belum berhasil dihidrasi di perangkat LAN.
+                initial={false}
                 animate="show"
                 custom={0.2}
               >
@@ -401,7 +403,9 @@ export default function LoginClient({
 
               <motion.form
                 variants={fadeUp}
-                initial="hidden"
+                // Form login adalah jalur akses utama: jangan sembunyikan
+                // form sampai client hydration selesai.
+                initial={false}
                 animate="show"
                 custom={0.3}
                 action={formAction}

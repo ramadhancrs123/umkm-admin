@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/neuralforgeio/internal/auth"
+	"github.com/neuralforgeio/internal/db"
 	"github.com/neuralforgeio/internal/logger"
 	"github.com/neuralforgeio/internal/middleware"
 )
@@ -376,5 +377,49 @@ func TestLoggerHealthcheckTidakDicatat(t *testing.T) {
 	}
 	if !adaBiasa {
 		t.Fatal("request biasa tidak tercatat - Logger harus tetap mencatat request non-health")
+	}
+}
+
+// TestRequireAuthDatabaseUnavailableIsNotRevoked:
+// kegagalan pemeriksaan sesi ke DB harus menjadi 503 sementara,
+// bukan 401 "sesi dicabut" yang keliru dan tidak boleh di-cache.
+func TestRequireAuthDatabaseUnavailableIsNotRevoked(t *testing.T) {
+	t.Setenv("JWT_SECRET", "secret-khusus-unit-test")
+	t.Setenv("JWT_EXPIRES_H", "1")
+	t.Setenv("LOG_DIR", t.TempDir())
+	t.Cleanup(logger.Close)
+
+	sid := "uji-database-tidak-tersedia"
+	poolSebelumnya := db.Pool
+	db.Pool = nil
+	middleware.BuangSesiCache(sid)
+	t.Cleanup(func() {
+		db.Pool = poolSebelumnya
+		middleware.BuangSesiCache(sid)
+	})
+
+	token, err := auth.GenerateTokenSession(44, "Developer Uji", "dev-uji@example.test", "DEVELOPER", sid)
+	if err != nil {
+		t.Fatalf("GenerateTokenSession error: %v", err)
+	}
+	h := middleware.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("request tanpa status DB yang terverifikasi tidak boleh sampai ke handler")
+	}))
+
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("request ke-%d status = %d, want 503; body=%s", i+1, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "verifikasi sesi") {
+			t.Fatalf("request ke-%d harus menjelaskan gangguan verifikasi sesi; body=%s", i+1, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "Sesi telah dicabut") {
+			t.Fatalf("request ke-%d salah mengategorikan gangguan DB sebagai sesi dicabut", i+1)
+		}
 	}
 }

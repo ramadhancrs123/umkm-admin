@@ -22,7 +22,13 @@ export type ShellIcon =
   | "database"
   | "flag"
   | "monitor"
-  | "settings2";
+  | "settings2"
+  | "factory"
+  | "flask"
+  | "clipboard"
+  | "warehouse"
+  | "package-check"
+  | "transfer";
 
 export type ShellNavItem = {
   href: string;
@@ -57,10 +63,22 @@ const NAV_OWNER: ShellNavSection[] = [
     ],
   },
   {
+    title: "Manufaktur",
+    items: [
+      { href: "/owner/materials", label: "Bahan & Logistik", icon: "package" },
+      { href: "/owner/recipes", label: "BOM & Resep", icon: "clipboard" },
+      { href: "/owner/production", label: "Produksi", icon: "factory" },
+      { href: "/owner/packaging", label: "Pengemasan", icon: "package-check" },
+      { href: "/owner/manufacturing-stock", label: "Stok Produksi", icon: "warehouse" },
+      { href: "/owner/transfers", label: "Transfer Stok", icon: "transfer" },
+      { href: "/owner/experiments", label: "Eksperimen", icon: "flask" },
+    ],
+  },
+  {
     title: "Pengelolaan",
     items: [
       { href: "/owner/products", label: "Produk", icon: "package" },
-      { href: "/owner/stock", label: "Stok", icon: "boxes" },
+      { href: "/owner/stock", label: "Stok Jual", icon: "boxes" },
       { href: "/owner/analitik", label: "Analitik", icon: "activity" },
       { href: "/owner/assistant", label: "OSCAR", icon: "sparkles" },
       { href: "/owner/settings", label: "Pengaturan", icon: "settings" },

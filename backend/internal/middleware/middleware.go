@@ -159,30 +159,34 @@ type sesiEntri struct {
 	dipilih time.Time
 }
 
-func sesiHidup(sid string) bool {
+func sesiHidup(sid string) (bool, error) {
 	if sid == "" {
-		return true // token klasik tanpa sesi
+		return true, nil // token klasik tanpa sesi
 	}
 	sesiCacheMu.Lock()
 	if e, ada := sesiCache[sid]; ada && time.Since(e.dipilih) < 30*time.Second {
 		sesiCacheMu.Unlock()
-		return e.hidup
+		return e.hidup, nil
 	}
 	sesiCacheMu.Unlock()
 	if db.Pool == nil {
-		return false
+		return false, fmt.Errorf("pool PostgreSQL belum siap")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var ada bool
 	err := db.Pool.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1
 		  AND revoked_at IS NULL AND expires_at > NOW())`, sid).Scan(&ada)
-	hidup := err == nil && ada
+	if err != nil {
+		// Gangguan database bukan bukti bahwa sesi telah dicabut.
+		// Jangan cache kegagalan sementara sebagai sesi mati.
+		return false, fmt.Errorf("query status sesi gagal: %w", err)
+	}
 	sesiCacheMu.Lock()
-	sesiCache[sid] = sesiEntri{hidup: hidup, dipilih: time.Now()}
+	sesiCache[sid] = sesiEntri{hidup: ada, dipilih: time.Now()}
 	sesiCacheMu.Unlock()
-	return hidup
+	return ada, nil
 }
 
 // BuangSesiCache: invalidate penanda (dipanggil logout/tendang sesi
@@ -209,7 +213,13 @@ func RequireAuth(next http.Handler) http.Handler {
 		// v2.7.0 audit T2: token ber-sid hanya hidup selama baris
 		// sesinya hidup — tendang sesi / logout = token mati INSTAN
 		// (cache 30 detik; BuangSesiCache dipanggil saat pencabutan).
-		if !sesiHidup(claims.SessionID) {
+		sesiAktif, errSesi := sesiHidup(claims.SessionID)
+		if errSesi != nil {
+			logger.Error("Gagal memverifikasi sesi user #%d: %v", claims.UserID, errSesi)
+			writeError(w, http.StatusServiceUnavailable, "Layanan verifikasi sesi sedang terganggu, silakan coba lagi")
+			return
+		}
+		if !sesiAktif {
 			writeError(w, http.StatusUnauthorized, "Sesi telah dicabut, silakan login ulang")
 			return
 		}

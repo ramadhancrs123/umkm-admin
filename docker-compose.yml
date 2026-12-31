@@ -5,15 +5,17 @@
 # (REST API + Prophet) sudah DIHAPUS. Folder Go lama di-rename
 # menjadi `backend` dan kini menjadi SATU-SATUNYA backend:
 #
-#   db       : PostgreSQL 18           -> host 5433 (tidak bentrok PG lokal 5432)
+#   backend  : REST API Go             -> host 8080 (DATABASE_URL Supabase)
+#   frontend : Next.js                 -> host 3000 (UI)
+#
+# Supabase hosted PostgreSQL adalah satu-satunya database aplikasi.
+#
 #   backend  : REST API Go             -> host 8080 (login, kasir POS,
 #              produk/stok per outlet (SKU unik per outlet), transaksi,
 #              laporan dashboard, audit ber-IP + geo, OSCAR asisten AI
-#              dwi-mode (Groq), OSCAR Developer AI ber-PIN + pelaporan
-#              proaktif, ramalan statistik — migrasi berjalan saat boot,
-#              unittest dijalankan DI DALAM docker build)
-#   frontend : Next.js                 -> host 3000 (UI)
-#
+#              dwi-mode (Groq), OSCAR Developer AI ber-PIN + pelaporan,
+#              ramalan statistik — migrasi melalui Supabase CLI, seed manual
+#              satu kali; unittest dijalankan DI DALAM docker build)
 # Seluruh nilai sensitif datang dari root .env (salin dari .env.example)
 # — tidak ada satu pun kredensial yang ditulis di file ini.
 #
@@ -24,95 +26,10 @@
 # =====================================================================
 
 services:
-  db:
-    image: postgres:18-alpine
-    environment:
-      TZ: Asia/Jakarta
-      POSTGRES_USER: ${POSTGRES_USER:-umkm}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      POSTGRES_DB: ${POSTGRES_DB:-umkmos}
-    # timezone eksplisit supaya CURRENT_DATE / to_char di query laporan
-    # mengikuti hari Jakarta, sama seperti PostgreSQL lokal (WIB).
-    command: ["postgres", "-c", "timezone=Asia/Jakarta"]
-    ports:
-      - "${POSTGRES_PORT:-5433}:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql
-    # v1.1.1 "healthcheck tenang": BOOT tetap cepat (probe tiap 2 detik
-    # selama 30 detik pertama lewat start_interval) tetapi keadaan stabil
-    # hanya diperiksa tiap 60 detik - tidak lagi setiap 5 detik sepanjang
-    # hari. pg_isready tidak menulis log apa pun, jadi ini murni soal
-    # memberi napas pada laptop.
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-umkm} -d ${POSTGRES_DB:-umkmos}"]
-      interval: 60s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
-      start_interval: 2s
-    restart: unless-stopped
-
-  # RUN-7 — SALINAN DATABASE (permintaan pemilik: "database pusat dengan
-  # salinan pengganti"): PostgreSQL kedua yang identik. Backend memantau
-  # kedua node (ping + uji tulis tiap DB_PING_INTERVAL_SECONDS) dan
-  # berpindah otomatis HANYA bila pusat gagal berkali-kali dan salinan
-  # sehat; saat pusat pulih, seluruh transaksi zaman-salinan
-  # disinkronkan balik lalu pusat mengambil alih lagi.
-  db-salinan:
-    image: postgres:18-alpine
-    environment:
-      TZ: Asia/Jakarta
-      POSTGRES_USER: ${POSTGRES_USER:-umkm}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      POSTGRES_DB: ${POSTGRES_DB:-umkmos}
-    command: ["postgres", "-c", "timezone=Asia/Jakarta"]
-    ports:
-      # dari HOST: 5434 (berdampingan dengan pusat 5433); dalam
-      # jaringan compose tetap db-salinan:5432.
-      - "127.0.0.1:${POSTGRES_REPLICA_PORT:-5434}:5432"
-    volumes:
-      - pgdata-salinan:/var/lib/postgresql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-umkm} -d ${POSTGRES_DB:-umkmos}"]
-      interval: 60s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
-      start_interval: 2s
-    restart: unless-stopped
-
-  # RUN-7/8 — dbkeep: pelayan infrastruktur ringan untuk salinan.
-  # Cadangan/failover/sinkron balik semuanya MURNI GO di backend;
-  # dbkeep hanya (a) mencatat zaman-salinan di log, (b) mengisi
-  # ulang salinan yang KOSONG dari berkas cadangan .sql.gz TERBARU
-  # di volume backups bersama (psl di image postgres:18-alpine —
-  # versi klien kelasnya sama dengan server, tak ada mismatch
-  # pg_dump era 2.1.0). Skrip: dbkeep/node.sh (bind read-only).
-  dbkeep:
-    image: postgres:18-alpine
-    entrypoint: ["/bin/sh", "/node.sh"]
-    environment:
-      PUSAT_URL: "postgres://${POSTGRES_USER:-umkm}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-umkmos}"
-      SALINAN_URL: "postgres://${POSTGRES_USER:-umkm}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db-salinan:5432/${POSTGRES_DB:-umkmos}"
-      INTERVAL: "10"
-      BACKUP_DIR: /backups
-      TZ: Asia/Jakarta
-    volumes:
-      - ./dbkeep/node.sh:/node.sh:ro
-      - backups:/backups
-    depends_on:
-      db:
-        condition: service_healthy
-      db-salinan:
-        condition: service_healthy
-    restart: unless-stopped
-
-  # REST API Go — SATU-SATUNYA backend (era Go murni): pemeriksa
-  # kredensial + pemilik schema kasir/laporan/audit + rumah baru OSCAR
-  # (asisten AI, AI Developer, ramalan statistik). Migrasi schema &
-  # seed akun berjalan saat boot; `go vet` + seluruh unittest dijalankan
-  # DI DALAM docker build — image hanya terpasang bila tes lolos, jadi
-  # setelah service healthy seluruh tabel siap dan perilaku teruji.
+  # REST API Go — SATU-SATUNYA backend. Database menggunakan Supabase
+  # melalui DATABASE_URL; migrasi dilakukan terpisah dengan Supabase CLI.
+  # Bootstrap akun owner/outlet dilakukan satu kali dengan DB_AUTO_SEED.
+  # go vet + unittest dijalankan saat docker build.
   backend:
     build: ./backend
     environment:
@@ -122,23 +39,18 @@ services:
       # dari localhost). Panggilan server-ke-server dalam jaringan
       # docker memakai http://backend:8080 dan tidak lewat CORS.
       CLIENT_URL: http://localhost:${FRONTEND_PORT:-3000}
-      DATABASE_URL: "postgres://${POSTGRES_USER:-umkm}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-umkmos}?sslmode=disable"
-      # RUN-7 SALINAN DATABASE: node kedua untuk failover + sinkron
-      # balik. Kosong = mode satu-node (backend tetap jalan, salinan
-      # nonaktif). Dipasang di sini supaya db-salinan langsung
-      # dipakai begitu service-nya dinyalakan.
-      DATABASE_REPLICA_URL: "postgres://${POSTGRES_USER:-umkm}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db-salinan:5432/${POSTGRES_DB:-umkmos}?sslmode=disable"
-      # 2.7.2 PENYEGARAN SALINAN: selama pusat aktif, isi salinan
-      # disalin ulang berkala dari pusat (default 300 detik = 5
-      # menit; 0 = mati). Tanpa ini salinan menua diam-diam sejak
-      # terisi pertama — failover mendapat data basi dan sinkron
-      # balik menimpa pusat dengan versi tua.
-      DB_REFRESH_SECONDS: ${DB_REFRESH_SECONDS:-300}
-      # Satu secret root untuk dua penanda: cookie sesi NextAuth (AUTH_
-      # SECRET) dan token JWT backend — rotasi cukup satu tempat di
-      # root .env. Kalau kelak ingin terpisah, tambahkan baris
-      # JWT_SECRET=... di root .env lalu ganti nilai ini jadi ${JWT_SECRET}.
-      JWT_SECRET: ${AUTH_SECRET:?set AUTH_SECRET in .env}
+      DATABASE_URL: "${DATABASE_URL:?set DATABASE_URL (Supabase connection string) in .env}"
+      # Schema hosted selalu dikelola Supabase CLI; Compose tidak menjalankan DDL saat boot.
+      DB_AUTO_MIGRATE: "false"
+      DB_AUTO_SEED: ${DB_AUTO_SEED:-false}
+      # Database tunggal Supabase; failover/replica diserahkan ke layanan database.
+      DATABASE_REPLICA_URL: ""
+      DB_REFRESH_SECONDS: "0"
+      # Backup otomatis dimatikan agar tidak membuat dump berkala
+      # atau menambah beban database Free Tier.
+      BACKUP_INTERVAL_SECONDS: "0"
+      # Secret token Go terpisah dari cookie Auth.js.
+      JWT_SECRET: ${JWT_SECRET:-${AUTH_SECRET:?set AUTH_SECRET in .env}}
       JWT_EXPIRES_H: "24"
       # Akun owner awal (opsional): tanpa OWNER_PASSWORD, Go mencetak
       # password acak 16 karakter SEKALI di `docker compose logs backend`
@@ -187,8 +99,7 @@ services:
       - gologs:/app/logs
       # Konfigurasi OSCAR + laporan developer bertahan lintas rebuild.
       - aidata:/app/aidata
-      # RUN-7: berkas cadangan .sql.gz (murni Go) dishare dengan dbkeep
-      # supaya salinan kosong bisa di-re-clone dari cadangan terbaru.
+      # Backup manual lokal; backup terjadwal dinonaktifkan untuk Supabase Free Tier.
       - backups:/app/backups
     # v1.1.1 "healthcheck tenang" (permintaan pemilik: backend jangan
     # selalu fetch /health karena memberatkan laptop): blok ini MENIMPA
@@ -206,9 +117,6 @@ services:
       retries: 3
       start_period: 30s
       start_interval: 3s
-    depends_on:
-      db:
-        condition: service_healthy
     restart: unless-stopped
     # Only active with "docker compose watch": saving any backend file
     # rebuilds and restarts this service automatically. Inert during
@@ -237,7 +145,6 @@ services:
       API_URL: http://backend:8080
       BACKEND_URL: http://backend:8080
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET in .env}
-      AUTH_URL: ${AUTH_URL:-http://localhost:3000}
       AUTH_TRUST_HOST: "true"
       # Kredensial OAuth hanya dipasang ke server Next.js, tidak ke browser.
       AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}
@@ -263,12 +170,7 @@ services:
             - .env.local
 
 volumes:
-  pgdata:
   gologs:
   aidata:
-  # RUN-7: volume bersama berkas cadangan .sql.gz — backend menulis
-  # (backup otomatis + tombol), dbkeep membaca (re-clone salinan
-  # kosong dari cadangan terbaru).
+  # Backup manual lokal; backup terjadwal dinonaktifkan pada Supabase Free Tier.
   backups:
-  # Isi node SALINAN database (db-salinan) — terpisah dari pusat.
-  pgdata-salinan:

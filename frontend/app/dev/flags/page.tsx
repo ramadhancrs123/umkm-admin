@@ -56,7 +56,7 @@ export default async function BenderaPage() {
             </p>
           </div>
         </header>
-        <BenderaClient baris={flags} goToken={goToken} />
+        <BenderaClient baris={flags} />
       </div>
     </AppShell>
   );

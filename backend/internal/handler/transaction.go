@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/neuralforgeio/internal/db"
 	"github.com/neuralforgeio/internal/middleware"
@@ -73,15 +74,18 @@ type TransactionItemResponse struct {
 }
 
 type SaleItemPayload struct {
-	ProductID int64 `json:"product_id"`
-	Qty       int   `json:"qty"`
+	ProductID          int64  `json:"product_id"`
+	Qty                int    `json:"qty"`
+	FinishedGoodsLotID *int64 `json:"finished_goods_lot_id,omitempty"`
 }
 
 type SalePayload struct {
-	Items         []SaleItemPayload `json:"items"`
-	Discount      int64             `json:"discount"`
-	PaymentMethod string            `json:"payment_method"`
-	PaidAmount    int64             `json:"paid_amount"`
+	Items            []SaleItemPayload `json:"items"`
+	Discount         int64             `json:"discount"`
+	PaymentMethod    string            `json:"payment_method"`
+	PaidAmount       int64             `json:"paid_amount"`
+	PaymentAccountID int64             `json:"payment_account_id,omitempty"`
+	IdempotencyKey   string            `json:"idempotency_key,omitempty"`
 }
 
 // generateUniqueClaimCode membuat kode klaim 8 karakter yang belum pernah
@@ -130,19 +134,65 @@ func CreateTransaction(w http.ResponseWriter, r *http.Request) {
 		Err(w, http.StatusBadRequest, "Metode bayar harus CASH, QRIS, atau DEBIT")
 		return
 	}
-	if req.Discount < 0 {
-		Err(w, http.StatusBadRequest, "Diskon tidak boleh negatif")
+	if req.Discount < 0 || req.PaidAmount < 0 {
+		Err(w, http.StatusBadRequest, "Diskon atau pembayaran tidak valid")
 		return
 	}
 
 	c := middleware.User(r)
+	if c == nil {
+		Err(w, http.StatusUnauthorized, "Tidak terautentikasi")
+		return
+	}
 	ctx := r.Context()
-
-	// v1.5.0: transaksi dicatat untuk outlet konteks kasir (ikatan akun;
-	// fallback outlet utama untuk akun era pra-multi-outlet).
 	outletID, ok := resolveScopeOutlet(w, r)
 	if !ok {
 		return
+	}
+	if allowed, permissionErr := userHasBusinessPermission(ctx, c.UserID, c.Role, outletID, "pos.sell"); permissionErr != nil {
+		Err(w, http.StatusInternalServerError, "Gagal memverifikasi hak akses kasir")
+		return
+	} else if !allowed {
+		Err(w, http.StatusForbidden, "Akun ini tidak memiliki izin melakukan penjualan")
+		return
+	}
+	if req.Discount > 0 {
+		allowed, permissionErr := userHasBusinessPermission(ctx, c.UserID, c.Role, outletID, "pos.discount")
+		if permissionErr != nil {
+			Err(w, http.StatusInternalServerError, "Gagal memverifikasi izin diskon")
+			return
+		}
+		if !allowed {
+			Err(w, http.StatusForbidden, "Akun ini tidak memiliki izin memberikan diskon")
+			return
+		}
+	}
+	req.IdempotencyKey = strings.TrimSpace(req.IdempotencyKey)
+	if req.IdempotencyKey == "" {
+		req.IdempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	}
+	if len(req.IdempotencyKey) > 128 {
+		Err(w, http.StatusBadRequest, "Kunci idempotensi maksimal 128 karakter")
+		return
+	}
+
+	if req.IdempotencyKey != "" {
+		var id int64
+		var receipt string
+		var total int64
+		var status string
+		err := db.Pool.QueryRow(ctx, `SELECT id,receipt_no,total,status FROM transactions
+			WHERE cashier_id=$1 AND outlet_id=$2 AND idempotency_key=$3`, c.UserID, outletID, req.IdempotencyKey).Scan(&id, &receipt, &total, &status)
+		if err == nil {
+			OK(w, map[string]interface{}{"transaction": map[string]interface{}{
+				"id": id, "receipt_no": receipt, "total": total, "status": status, "duplicate": true,
+			}})
+			return
+		}
+		if err != pgx.ErrNoRows {
+			Err(w, http.StatusInternalServerError, "Gagal memeriksa transaksi sebelumnya")
+			return
+		}
 	}
 
 	tx, err := db.Pool.Begin(ctx)
@@ -152,67 +202,138 @@ func CreateTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 
-	// Nomor struk unik: TRX-YYYYMMDD-00001 (pakai sequence global)
-	var seq int64
-	if err := tx.QueryRow(ctx, `SELECT nextval('receipt_seq')`).Scan(&seq); err != nil {
-		Err(w, http.StatusInternalServerError, "Gagal membuat nomor struk")
-		return
-	}
-	receiptNo := fmt.Sprintf("TRX-%s-%05d", time.Now().Format("20060102"), seq)
-
-	// Kode klaim unik untuk verifikasi serah terima (v1.3.0).
-	claimCode, err := generateUniqueClaimCode(ctx, tx)
-	if err != nil {
-		Err(w, http.StatusInternalServerError, "Gagal membuat kode verifikasi struk")
-		return
+	// A transaction-scoped advisory lock serializes requests sharing the same
+	// cashier/outlet/idempotency key. The preflight lookup above is only a fast
+	// path; this locked lookup is the correctness boundary for concurrent retries.
+	if req.IdempotencyKey != "" {
+		lockKey := fmt.Sprintf("%d:%d:%s", c.UserID, outletID, req.IdempotencyKey)
+		var lockAcquired int
+		if err := tx.QueryRow(ctx, `
+			SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) AS idempotency_guard
+		`, lockKey).Scan(&lockAcquired); err != nil {
+			Err(w, http.StatusInternalServerError, "Gagal mengunci permintaan penjualan")
+			return
+		}
+		var existingID int64
+		var existingReceipt string
+		var existingTotal int64
+		var existingStatus string
+		err := tx.QueryRow(ctx, `
+			SELECT id,receipt_no,total,status FROM transactions
+			WHERE cashier_id=$1 AND outlet_id=$2 AND idempotency_key=$3
+		`, c.UserID, outletID, req.IdempotencyKey).Scan(&existingID, &existingReceipt, &existingTotal, &existingStatus)
+		if err == nil {
+			OK(w, map[string]interface{}{"transaction": map[string]interface{}{
+				"id": existingID, "receipt_no": existingReceipt, "total": existingTotal,
+				"status": existingStatus, "duplicate": true,
+			}})
+			return
+		}
+		if err != pgx.ErrNoRows {
+			Err(w, http.StatusInternalServerError, "Gagal memeriksa transaksi sebelumnya")
+			return
+		}
 	}
 
 	type itemRow struct {
-		ProductID int64
-		Name      string
-		Unit      string
-		Price     int64
-		Qty       int
-		Subtotal  int64
+		ProductID          int64
+		Name               string
+		Unit               string
+		Price              int64
+		UnitCost           int64
+		TotalCost          int64
+		Qty                int
+		Subtotal           int64
+		FinishedGoodsLotID *int64
+		PackagingRunID     *int64
+		ProductionBatchID  *int64
 	}
 	items := make([]itemRow, 0, len(req.Items))
 	var subtotal int64
 
-	// Tahap 1: kunci baris produk, validasi stok, kurangi stok.
-	// Gerakan stok dicatat NANTI (setelah baris transaksi ada) supaya
-	// bisa terikat ke id transaksi — kartu stok menampilkan kode struk.
 	for _, it := range req.Items {
-		if it.Qty <= 0 {
-			Err(w, http.StatusBadRequest, "Qty setiap item harus minimal 1")
+		if it.ProductID <= 0 || it.Qty <= 0 || it.Qty > 1_000_000 {
+			Err(w, http.StatusBadRequest, "Produk atau jumlah setiap item tidak valid")
 			return
 		}
 		var row itemRow
 		var stock int
 		var active bool
-		if err := tx.QueryRow(ctx,
-			`SELECT id, name, COALESCE(unit, 'pcs'), price, stock, is_active FROM products WHERE id = $1 AND outlet_id = $2 FOR UPDATE`,
-			it.ProductID, outletID,
-		).Scan(&row.ProductID, &row.Name, &row.Unit, &row.Price, &stock, &active); err != nil {
+		var packagingProfileID *int64
+		if err := tx.QueryRow(ctx, `SELECT id,name,COALESCE(unit,'pcs'),price,cost,stock,is_active,packaging_profile_id
+			FROM products WHERE id=$1 AND outlet_id=$2 FOR UPDATE`, it.ProductID, outletID).
+			Scan(&row.ProductID, &row.Name, &row.Unit, &row.Price, &row.UnitCost, &stock, &active, &packagingProfileID); err != nil {
 			Err(w, http.StatusBadRequest, fmt.Sprintf("Produk ID %d tidak ditemukan di outlet ini", it.ProductID))
 			return
 		}
 		if !active {
-			Err(w, http.StatusBadRequest, fmt.Sprintf("Produk %s sudah tidak aktif", row.Name))
+			Err(w, http.StatusBadRequest, "Produk "+row.Name+" sudah tidak aktif")
 			return
 		}
 		if stock < it.Qty {
-			Err(w, http.StatusBadRequest, fmt.Sprintf("Stok %s tinggal %d (diminta %d)", row.Name, stock, it.Qty))
+			Err(w, http.StatusConflict, fmt.Sprintf("Stok %s tinggal %d (diminta %d)", row.Name, stock, it.Qty))
 			return
 		}
+
+		if packagingProfileID != nil {
+			var lotID int64
+			var available int
+			var lotCost int64
+			var packagingRunID, batchID int64
+			if it.FinishedGoodsLotID != nil && *it.FinishedGoodsLotID > 0 {
+				allowed, permissionErr := userHasBusinessPermission(ctx, c.UserID, c.Role, outletID, "sales.select_batch")
+				if permissionErr != nil {
+					Err(w, http.StatusInternalServerError, "Gagal memverifikasi izin memilih lot")
+					return
+				}
+				if !allowed {
+					Err(w, http.StatusForbidden, "Akun ini tidak memiliki izin memilih batch secara manual")
+					return
+				}
+				err = tx.QueryRow(ctx, `SELECT id,available_qty,unit_cost,packaging_run_id,batch_id
+					FROM finished_goods_lots
+					WHERE id=$1 AND product_id=$2 AND outlet_id=$3 AND status='AVAILABLE'
+					FOR UPDATE`, *it.FinishedGoodsLotID, row.ProductID, outletID).
+					Scan(&lotID, &available, &lotCost, &packagingRunID, &batchID)
+			} else {
+				err = tx.QueryRow(ctx, `SELECT id,available_qty,unit_cost,packaging_run_id,batch_id
+					FROM finished_goods_lots
+					WHERE product_id=$1 AND outlet_id=$2 AND status='AVAILABLE' AND available_qty>0
+					ORDER BY expires_at ASC NULLS LAST,packed_at ASC,id ASC
+					LIMIT 1 FOR UPDATE SKIP LOCKED`, row.ProductID, outletID).
+					Scan(&lotID, &available, &lotCost, &packagingRunID, &batchID)
+			}
+			if err != nil {
+				Err(w, http.StatusConflict, "Tidak ada batch produk tersedia untuk penjualan ini")
+				return
+			}
+			if available < it.Qty {
+				Err(w, http.StatusConflict, fmt.Sprintf("Stok batch %s hanya %d kemasan", row.Name, available))
+				return
+			}
+			tag, e := tx.Exec(ctx, `UPDATE finished_goods_lots
+				SET available_qty=available_qty-$1,
+				    status=CASE WHEN available_qty-$1=0 THEN 'DEPLETED' ELSE status END
+				WHERE id=$2 AND available_qty >= $1`, it.Qty, lotID)
+			if e != nil || tag.RowsAffected() != 1 {
+				Err(w, http.StatusConflict, "Stok batch berubah, muat ulang pilihan batch")
+				return
+			}
+			row.FinishedGoodsLotID = &lotID
+			row.PackagingRunID = &packagingRunID
+			row.ProductionBatchID = &batchID
+			row.UnitCost = lotCost
+		}
+
 		row.Qty = it.Qty
 		row.Subtotal = row.Price * int64(it.Qty)
+		row.TotalCost = row.UnitCost * int64(it.Qty)
 		subtotal += row.Subtotal
 		items = append(items, row)
-
-		if _, err := tx.Exec(ctx,
-			`UPDATE products SET stock = stock - $1, updated_at = NOW() WHERE id = $2`,
-			it.Qty, row.ProductID); err != nil {
-			Err(w, http.StatusInternalServerError, "Gagal mengurangi stok")
+		tag, e := tx.Exec(ctx, `UPDATE products SET stock=stock-$1,updated_at=NOW()
+			WHERE id=$2 AND outlet_id=$3 AND stock >= $1`, it.Qty, row.ProductID, outletID)
+		if e != nil || tag.RowsAffected() != 1 {
+			Err(w, http.StatusConflict, "Stok produk berubah, muat ulang keranjang")
 			return
 		}
 	}
@@ -222,10 +343,9 @@ func CreateTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	total := subtotal - req.Discount
-
 	paid := req.PaidAmount
 	if req.PaymentMethod != "CASH" {
-		paid = total // non-tunai (QRIS/DEBIT) dianggap bayar pas
+		paid = total
 	}
 	if paid < total {
 		Err(w, http.StatusBadRequest, "Uang yang dibayar kurang dari total belanja")
@@ -233,35 +353,94 @@ func CreateTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 	change := paid - total
 
-	// Tahap 2: simpan transaksi induk.
+	var seq int64
+	if err := tx.QueryRow(ctx, `SELECT nextval('receipt_seq')`).Scan(&seq); err != nil {
+		Err(w, http.StatusInternalServerError, "Gagal membuat nomor struk")
+		return
+	}
+	receiptNo := fmt.Sprintf("TRX-%s-%05d", time.Now().Format("20060102"), seq)
+	claimCode, err := generateUniqueClaimCode(ctx, tx)
+	if err != nil {
+		Err(w, http.StatusInternalServerError, "Gagal membuat kode verifikasi struk")
+		return
+	}
+
 	var trx struct {
 		ID        int64
 		CreatedAt time.Time
 	}
-	if err := tx.QueryRow(ctx, `
-    INSERT INTO transactions (receipt_no, cashier_id, subtotal, discount, total, payment_method, paid_amount, change_amount, status, claim_code, outlet_id)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'COMPLETED', $9, $10)
-    RETURNING id, created_at`,
-		receiptNo, c.UserID, subtotal, req.Discount, total, req.PaymentMethod, paid, change, claimCode, outletID,
-	).Scan(&trx.ID, &trx.CreatedAt); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO transactions
+		(receipt_no,cashier_id,subtotal,discount,total,payment_method,paid_amount,change_amount,status,claim_code,outlet_id,idempotency_key)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,'COMPLETED',$9,$10,NULLIF($11,''))
+		RETURNING id,created_at`, receiptNo, c.UserID, subtotal, req.Discount, total, req.PaymentMethod, paid, change,
+		claimCode, outletID, req.IdempotencyKey).Scan(&trx.ID, &trx.CreatedAt); err != nil {
+		if req.IdempotencyKey != "" {
+			var existingID int64
+			var existingReceipt string
+			var existingTotal int64
+			var existingStatus string
+			if lookupErr := db.Pool.QueryRow(ctx, `SELECT id,receipt_no,total,status FROM transactions
+				WHERE cashier_id=$1 AND outlet_id=$2 AND idempotency_key=$3`, c.UserID, outletID, req.IdempotencyKey).
+				Scan(&existingID, &existingReceipt, &existingTotal, &existingStatus); lookupErr == nil {
+				OK(w, map[string]interface{}{"transaction": map[string]interface{}{
+					"id": existingID, "receipt_no": existingReceipt, "total": existingTotal, "status": existingStatus, "duplicate": true,
+				}})
+				return
+			}
+		}
 		Err(w, http.StatusInternalServerError, "Gagal menyimpan transaksi")
 		return
 	}
 
-	// Tahap 3: item transaksi + gerakan stok terikat transaction_id.
 	for _, row := range items {
-		if _, err := tx.Exec(ctx, `
-        INSERT INTO transaction_items (transaction_id, product_id, product_name, price, qty, subtotal)
-        VALUES ($1, $2, $3, $4, $5, $6)`,
-			trx.ID, row.ProductID, row.Name, row.Price, row.Qty, row.Subtotal); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO transaction_items
+			(transaction_id,product_id,product_name,price,qty,subtotal,unit_cost_snapshot,
+			 finished_goods_lot_id,production_batch_id,packaging_run_id,total_cost_snapshot)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+			trx.ID, row.ProductID, row.Name, row.Price, row.Qty, row.Subtotal, row.UnitCost,
+			row.FinishedGoodsLotID, row.ProductionBatchID, row.PackagingRunID, row.TotalCost); err != nil {
 			Err(w, http.StatusInternalServerError, "Gagal menyimpan item transaksi")
 			return
 		}
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO stock_movements (product_id, type, qty, note, user_id, transaction_id)
-         VALUES ($1, 'OUT', $2, $3, $4, $5)`,
-			row.ProductID, row.Qty, "Penjualan "+receiptNo, c.UserID, trx.ID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO stock_movements
+			(product_id,type,qty,note,user_id,transaction_id,finished_goods_lot_id)
+			VALUES($1,'OUT',$2,$3,$4,$5,$6)`,
+			row.ProductID, row.Qty, "Penjualan "+receiptNo, c.UserID, trx.ID, row.FinishedGoodsLotID); err != nil {
 			Err(w, http.StatusInternalServerError, "Gagal mencatat pergerakan stok")
+			return
+		}
+	}
+
+	var businessID int64
+	if err := tx.QueryRow(ctx, `SELECT business_id FROM outlets WHERE id=$1`, outletID).Scan(&businessID); err != nil {
+		Err(w, http.StatusInternalServerError, "Gagal menentukan bisnis outlet")
+		return
+	}
+	var accountID int64
+	if req.PaymentAccountID > 0 {
+		err = tx.QueryRow(ctx, `SELECT id FROM business_financial_accounts
+			WHERE id=$1 AND business_id=$2 AND outlet_id=$3 AND payment_method=$4 AND is_active=TRUE FOR UPDATE`,
+			req.PaymentAccountID, businessID, outletID, req.PaymentMethod).Scan(&accountID)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT id FROM business_financial_accounts
+			WHERE business_id=$1 AND outlet_id=$2 AND payment_method=$3 AND is_active=TRUE
+			ORDER BY id LIMIT 1 FOR UPDATE`, businessID, outletID, req.PaymentMethod).Scan(&accountID)
+	}
+	if err != nil {
+		Err(w, http.StatusConflict, "Akun keuangan untuk metode pembayaran ini belum tersedia")
+		return
+	}
+	if total > 0 {
+		if _, err := tx.Exec(ctx, `UPDATE business_financial_accounts
+			SET current_balance=current_balance+$1 WHERE id=$2`, total, accountID); err != nil {
+			Err(w, http.StatusInternalServerError, "Gagal memperbarui saldo keuangan")
+			return
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO business_financial_movements
+			(business_id,outlet_id,account_id,direction,movement_type,amount,source_type,source_id,reference,note,user_id)
+			VALUES($1,$2,$3,'IN','POS_SALE',$4,'TRANSACTION',$5,$6,$7,$8)`,
+			businessID, outletID, accountID, total, trx.ID, receiptNo, "Penerimaan penjualan POS", c.UserID); err != nil {
+			Err(w, http.StatusInternalServerError, "Gagal mencatat penerimaan penjualan")
 			return
 		}
 	}
@@ -270,26 +449,20 @@ func CreateTransaction(w http.ResponseWriter, r *http.Request) {
 		Err(w, http.StatusInternalServerError, "Gagal menyelesaikan transaksi")
 		return
 	}
-
-	LogAudit(r, c.UserID, "CREATE_TRANSACTION", "transaction", trx.ID,
-		fmt.Sprintf("%s total Rp%d (%d item)", receiptNo, total, len(items)))
+	LogAudit(r, c.UserID, "CREATE_TRANSACTION", "transaction", trx.ID, fmt.Sprintf("%s total Rp%d (%d item)", receiptNo, total, len(items)))
 
 	itemRes := make([]TransactionItemResponse, 0, len(items))
 	for _, row := range items {
 		itemRes = append(itemRes, TransactionItemResponse{
-			ProductID: row.ProductID, ProductName: row.Name, Unit: row.Unit,
-			Price: row.Price, Qty: row.Qty, Subtotal: row.Subtotal,
+			ProductID: row.ProductID, ProductName: row.Name, Unit: row.Unit, Price: row.Price, Qty: row.Qty, Subtotal: row.Subtotal,
 		})
 	}
-
 	Created(w, map[string]interface{}{
 		"transaction": map[string]interface{}{
-			"id": trx.ID, "receipt_no": receiptNo, "cashier_id": c.UserID,
-			"cashier_name": c.Name, "item_count": len(items), "subtotal": subtotal,
-			"discount": req.Discount, "total": total, "payment_method": req.PaymentMethod,
-			"paid_amount": paid, "change_amount": change, "status": "COMPLETED",
-			"claim_code": claimCode,
-			"created_at": trx.CreatedAt,
+			"id": trx.ID, "receipt_no": receiptNo, "cashier_id": c.UserID, "cashier_name": c.Name,
+			"item_count": len(items), "subtotal": subtotal, "discount": req.Discount, "total": total,
+			"payment_method": req.PaymentMethod, "paid_amount": paid, "change_amount": change,
+			"status": "COMPLETED", "claim_code": claimCode, "created_at": trx.CreatedAt,
 		},
 		"items": itemRes,
 	})

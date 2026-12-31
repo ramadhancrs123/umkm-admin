@@ -118,8 +118,10 @@ describe("kontrak lintas-stack era Go murni tetap utuh", () => {
     expect(isi).toContain("deretHarian(r.Context(), outletID, days)");
   });
 
-  it("migrasi Go tetap memetakan transactions.outlet_id & products.outlet_id", () => {
-    const isi = bacaRepo("backend/internal/db/db.go");
+  it("schema Go tetap memetakan transactions.outlet_id & products.outlet_id", () => {
+    // DDL sekarang dikelola melalui Supabase CLI, dengan sumber skema
+    // aplikasi tetap backend/internal/schema/schema.go.
+    const isi = bacaRepo("backend/internal/schema/schema.go");
     expect(isi).toContain("ALTER TABLE products ADD COLUMN IF NOT EXISTS outlet_id");
     expect(isi).toContain("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS outlet_id");
   });

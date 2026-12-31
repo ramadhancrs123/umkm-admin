@@ -17,6 +17,7 @@ export type SaveProductInput = {
   // Present = update an existing product, absent = create a new one.
   id?: string;
   name: string;
+  barcode: string;
   // SKU is NEVER sent by the client: the server generates it on create
   // (category prefix + sequence) and never touches it on update, so a
   // tampered request cannot forge or steal another product's SKU.
@@ -51,6 +52,7 @@ type GoProduct = {
   sku: string | null;
   category: string;
   unit: string;
+  barcode: string | null;
 };
 
 // Every mutation here is owner-only: the client hides the buttons for
@@ -93,6 +95,8 @@ export async function saveProduct(
     const token = await requireStaffToken();
 
     const name = (input.name ?? "").trim();
+    const barcode = (input.barcode ?? "").trim();
+    if (barcode.length > 80) throw new ProductActionError("Barcode maksimal 80 karakter.");
     const newCategoryName = (input.newCategoryName ?? "").trim();
     const categoryId = input.categoryId || null;
     const unitName = (input.unitName ?? "").trim();
@@ -184,6 +188,7 @@ export async function saveProduct(
         method: "PUT",
         body: JSON.stringify({
           name,
+          barcode,
           category: resolvedCategory,
           price: input.priceRupiah,
           cost: input.costRupiah,
@@ -221,6 +226,7 @@ export async function saveProduct(
         body: JSON.stringify({
           name,
           sku,
+          barcode,
           category: resolvedCategory,
           price: input.priceRupiah,
           cost: input.costRupiah,

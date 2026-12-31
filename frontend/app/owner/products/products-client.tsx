@@ -12,6 +12,7 @@ import {
   Package,
   
   Pencil,
+  Plus,
   Search,
   X,
 } from "lucide-react";
@@ -300,7 +301,23 @@ export function ProductsClient({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Daftar Produk</h2>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            {products.length} produk · Kelola nama, harga, foto, dan status produk.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setEditingId(null)}
+          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+        >
+          <Plus className="h-4 w-4" />
+          Tambah Produk
+        </button>
+      </header>
         <section className="rounded-2xl glass-card p-3 sm:p-4">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative min-w-44 flex-1">
@@ -404,16 +421,27 @@ export function ProductsClient({
 
         <section className="mt-4 overflow-hidden rounded-2xl glass-card">
           {filtered.length === 0 ? (
-            <div className="flex flex-col items-center justify-center px-4 py-16 text-center">
+            <div className="flex flex-col items-center justify-center px-4 py-14 text-center">
               <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-900">
                 <Package className="h-7 w-7 text-slate-400 dark:text-slate-500" />
               </div>
-              <p className="mt-3 text-sm font-medium text-slate-500 dark:text-slate-400">
-                Tidak ada produk yang cocok
+              <p className="mt-3 text-sm font-semibold text-slate-800 dark:text-slate-200">
+                {products.length === 0 ? "Outlet belum memiliki produk" : "Tidak ada produk yang cocok"}
               </p>
-              <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
-                Coba ubah kata kunci, kategori, atau status.
+              <p className="mt-1 max-w-sm text-xs text-slate-400 dark:text-slate-500">
+                {products.length === 0
+                  ? "Buat produk pertama agar barang dapat dicatat stoknya dan dijual melalui kasir."
+                  : "Coba ubah kata kunci, kategori, atau status."}
               </p>
+              {products.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setEditingId(null)}
+                  className="mt-4 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700"
+                >
+                  <Plus className="h-4 w-4" /> Tambah Produk Pertama
+                </button>
+              )}
               {hasFilters && (
                 <button
                   type="button"

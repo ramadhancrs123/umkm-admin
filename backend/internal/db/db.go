@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/neuralforgeio/internal/auth"
@@ -35,17 +37,32 @@ func Connect() {
 	Pool = pool
 	logger.Success("[db] PostgreSQL connected")
 
-	if err := migrate(ctx); err != nil {
-		fatal("[db] Gagal migrasi schema: %v", err)
+	if config.AutoMigrate() {
+		if err := migrate(ctx); err != nil {
+			fatal("[db] Gagal migrasi schema: %v", err)
+		}
+	} else {
+		logger.Info("[db] Migrasi otomatis nonaktif; gunakan Supabase CLI untuk menerapkan supabase/migrations")
 	}
-	importLegacyOutlets(ctx)
-	if err := seedOwner(ctx); err != nil {
-		fatal("[db] Gagal seed owner awal: %v", err)
+
+	if config.AutoSeed() {
+		if err := seedOwner(ctx); err != nil {
+			fatal("[db] Gagal seed owner awal: %v", err)
+		}
+		if err := ensureOwnerBusinesses(ctx); err != nil {
+			fatal("[db] Gagal menyiapkan tenant bisnis owner: %v", err)
+		}
+		importLegacyOutlets(ctx)
+		if err := ensureOutletOperationalDefaults(ctx); err != nil {
+			fatal("[db] Gagal menyiapkan stok/logistik outlet: %v", err)
+		}
+		if err := seedDeveloper(ctx); err != nil {
+			fatal("[db] Gagal seed developer: %v", err)
+		}
+		warnWeakOwnerPassword(ctx)
+	} else {
+		logger.Info("[db] Bootstrap outlet/akun otomatis nonaktif")
 	}
-	if err := seedDeveloper(ctx); err != nil {
-		fatal("[db] Gagal seed developer: %v", err)
-	}
-	warnWeakOwnerPassword(ctx)
 }
 
 func fatal(format string, a ...interface{}) {
@@ -61,7 +78,10 @@ func migrate(ctx context.Context) error {
 		}
 	}
 
-	logger.Success("[db] Schema siap (%d pernyataan DDL)", len(schema.Pernyataan))
+	if _, err := Pool.Exec(ctx, schema.ManufacturingV2SQL, pgx.QueryExecModeSimpleProtocol); err != nil {
+		return fmt.Errorf("gagal menjalankan migrasi manufaktur v2: %w", err)
+	}
+	logger.Success("[db] Schema siap (%d DDL legacy + migrasi manufaktur v2)", len(schema.Pernyataan))
 	return nil
 }
 
@@ -197,39 +217,111 @@ func randomPassword(n int) string {
 // Karena guard "outlets sudah terisi -> lewati", boot-boot berikutnya
 // (dan pembuatan outlet baru dari konsol) tidak pernah memicu ulang.
 // Database baru tanpa Prisma: jatuh ke seed satu outlet "Warung".
+func ensureOwnerBusinesses(ctx context.Context) error {
+	rows, err := Pool.Query(ctx, `SELECT id,name FROM users WHERE role='OWNER' AND deleted_at IS NULL ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	type owner struct {
+		ID   int64
+		Name string
+	}
+	owners := []owner{}
+	for rows.Next() {
+		var o owner
+		if err := rows.Scan(&o.ID, &o.Name); err != nil {
+			rows.Close()
+			return err
+		}
+		owners = append(owners, o)
+	}
+	rows.Close()
+	for _, o := range owners {
+		name := strings.TrimSpace(o.Name)
+		if name == "" {
+			name = "Usaha Utama"
+		} else {
+			name = "Usaha " + name
+		}
+		var businessID int64
+		if err := Pool.QueryRow(ctx, `INSERT INTO businesses(name,owner_user_id)
+			VALUES($1,$2)
+			ON CONFLICT(owner_user_id) DO UPDATE SET owner_user_id=EXCLUDED.owner_user_id
+			RETURNING id`, name, o.ID).Scan(&businessID); err != nil {
+			return err
+		}
+		if _, err := Pool.Exec(ctx, `INSERT INTO business_members(business_id,user_id,role,is_active)
+			VALUES($1,$2,'OWNER',TRUE)
+			ON CONFLICT(business_id,user_id) DO UPDATE SET role='OWNER',is_active=TRUE`, businessID, o.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func importLegacyOutlets(ctx context.Context) {
 	var count int
 	if err := Pool.QueryRow(ctx, `SELECT COUNT(*) FROM outlets`).Scan(&count); err != nil {
 		fatal("[db] Gagal memeriksa tabel outlets: %v", err)
 	}
 	if count > 0 {
-		return // sudah ada isinya — impor hanya sekali seumur hidup
+		return
 	}
-
+	var businessID int64
+	if err := Pool.QueryRow(ctx, `SELECT b.id FROM businesses b JOIN users u ON u.id=b.owner_user_id
+		WHERE u.role='OWNER' AND b.status='ACTIVE' ORDER BY b.id LIMIT 1`).Scan(&businessID); err != nil {
+		fatal("[db] Tidak ada bisnis owner untuk mengikat outlet awal: %v", err)
+	}
 	var hasTable *bool
-	if err := Pool.QueryRow(ctx,
-		`SELECT to_regclass('public."Outlet"') IS NOT NULL`).Scan(&hasTable); err == nil &&
-		hasTable != nil && *hasTable {
+	if err := Pool.QueryRow(ctx, `SELECT to_regclass('public."Outlet"') IS NOT NULL`).Scan(&hasTable); err == nil && hasTable != nil && *hasTable {
 		tag, err := Pool.Exec(ctx, `
-                        INSERT INTO outlets (name, address, phone, logo_mime_type, logo_data, logo_version, is_active, created_at)
-                        SELECT "name",
-                               COALESCE("address", ''),
-                               COALESCE("phone", ''),
-                               "logoMimeType",
-                               "logoData",
-                               COALESCE("logoVersion", 0),
-                               COALESCE("isActive", TRUE),
-                               COALESCE("createdAt", NOW())
-                        FROM "Outlet"
-                        ORDER BY "createdAt" ASC`)
+			INSERT INTO outlets(business_id,name,address,phone,logo_mime_type,logo_data,logo_version,is_active,created_at)
+			SELECT $1,"name",COALESCE("address",''),COALESCE("phone",''),"logoMimeType","logoData",
+			       COALESCE("logoVersion",0),COALESCE("isActive",TRUE),COALESCE("createdAt",NOW())
+			FROM "Outlet" ORDER BY "createdAt" ASC
+		`, businessID)
 		if err == nil && tag.RowsAffected() > 0 {
-			logger.Success("[db] Identitas outlet diimpor dari tabel Prisma lama (sekali saja)")
+			logger.Success("[db] Identitas outlet diimpor dan diikat ke bisnis owner")
 			return
 		}
+		if err != nil {
+			logger.Warn("[db] Impor tabel Prisma lama dilewati: %v", err)
+		}
 	}
-
-	if _, err := Pool.Exec(ctx, `INSERT INTO outlets (name) VALUES ('Warung')`); err != nil {
+	if _, err := Pool.Exec(ctx, `INSERT INTO outlets(business_id,name) VALUES($1,'Warung')`, businessID); err != nil {
 		fatal("[db] Gagal membuat outlet awal: %v", err)
 	}
-	logger.Success("[db] Outlet utama siap (default \"Warung\")")
+	logger.Success("[db] Outlet utama siap (default Warung)")
+}
+
+func ensureOutletOperationalDefaults(ctx context.Context) error {
+	_, err := Pool.Exec(ctx, `
+		INSERT INTO inventory_locations(business_id,outlet_id,code,name,location_type,is_default)
+		SELECT o.business_id,o.id,v.code,v.name,v.location_type,v.is_default
+		FROM outlets o
+		CROSS JOIN (VALUES
+		 ('RAW','Gudang Bahan Baku','RAW_MATERIAL',TRUE),
+		 ('PRODUCTION','Area Produksi','PRODUCTION',FALSE),
+		 ('WIP','Bahan Dalam Proses','WIP',FALSE),
+		 ('BULK','Produk Curah','BULK_FINISHED',FALSE),
+		 ('FINISHED','Produk Siap Jual','PACKAGED_FINISHED',FALSE),
+		 ('HOLD','Karantina Mutu','QUARANTINE',FALSE)
+		) AS v(code,name,location_type,is_default)
+		ON CONFLICT(outlet_id,code) DO NOTHING;
+
+		INSERT INTO business_financial_accounts(business_id,outlet_id,code,name,payment_method)
+		SELECT o.business_id,o.id,v.code,v.name,v.method
+		FROM outlets o
+		CROSS JOIN (VALUES
+		 ('CASH','Kas Tunai','CASH'),('QRIS','QRIS','QRIS'),('DEBIT','Kartu Debit','DEBIT')
+		) AS v(code,name,method)
+		ON CONFLICT(outlet_id,code) DO NOTHING;
+
+		INSERT INTO outlet_members(outlet_id,user_id,role,is_active)
+		SELECT u.outlet_id,u.id,CASE WHEN u.role='CASHIER' THEN 'CASHIER' ELSE 'MANAGER' END,TRUE
+		FROM users u WHERE u.outlet_id IS NOT NULL AND u.deleted_at IS NULL
+		  AND u.role IN ('OWNER','CASHIER')
+		ON CONFLICT(outlet_id,user_id) DO NOTHING;
+	`)
+	return err
 }

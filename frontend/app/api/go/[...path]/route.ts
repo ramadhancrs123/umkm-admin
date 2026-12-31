@@ -52,7 +52,12 @@ async function proxyGo(req: Request, path: string[]): Promise<Response> {
   }
   // scope outlet developer ikut terkirim (cookie dev_outlet dibaca
   // server-side — sama seperti goFetch).
-  let scoped = "/api/v1/" + path.map((s) => encodeURIComponent(s)).join("/");
+  // Terima kedua bentuk URL:
+  // /api/go/admin/...   -> /api/v1/admin/...
+  // /api/go/v1/admin/... -> /api/v1/admin/...
+  // Ini menjaga kompatibilitas komponen POS/Perkakas lama tanpa /v1 ganda.
+  const backendPath = path[0] === "v1" ? path.slice(1) : path;
+  let scoped = "/api/v1/" + backendPath.map((s) => encodeURIComponent(s)).join("/");
   const url = new URL(req.url);
   if (url.search) {
     scoped += url.search;

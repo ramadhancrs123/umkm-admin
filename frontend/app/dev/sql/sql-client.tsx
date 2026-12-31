@@ -18,7 +18,7 @@ const CONTOH = [
   "SELECT action, COUNT(*) AS n FROM audit_logs GROUP BY action ORDER BY n DESC",
 ];
 
-export function SqlClient({ goToken }: { goToken: string }) {
+export function SqlClient() {
   const [q, setQ] = useState("");
   const [hasil, setHasil] = useState<Hasil | null>(null);
   const [galat, setGalat] = useState<string | null>(null);
@@ -33,11 +33,10 @@ export function SqlClient({ goToken }: { goToken: string }) {
     const mulai = performance.now();
     try {
       const res = await fetch(
-        `${process.env.API_URL ?? "http://localhost:8080"}/api/v1/admin/sql`,
+        `/api/go/admin/sql`,
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${goToken}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ query: q }),

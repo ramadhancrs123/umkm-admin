@@ -349,6 +349,12 @@ func Dump(ctx context.Context, dir, databaseURL string, now time.Time) (string, 
 			return gagalTulis(f, gz, sementara, err)
 		}
 	}
+	if err := tulis(schema.ManufacturingV2SQL); err != nil {
+		return gagalTulis(f, gz, sementara, err)
+	}
+	if err := tulis("\\n"); err != nil {
+		return gagalTulis(f, gz, sementara, err)
+	}
 
 	// (2b) RUN-10 - DDL REKON: kolom yang di-dump DIJAMIN ADA di
 	// tujuan. Pelajaran run-9 (42703 ip_address): dump memindahkan

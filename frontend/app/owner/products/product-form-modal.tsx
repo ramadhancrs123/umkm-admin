@@ -138,6 +138,7 @@ export function ProductFormModal({
 }: ProductFormModalProps) {
   const router = useRouter();
   const [name, setName] = useState(product?.name ?? "");
+  const [barcode, setBarcode] = useState(product?.barcode ?? "");
   const [categoryId, setCategoryId] = useState(product?.categoryId ?? "");
   const [useNewCategory, setUseNewCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
@@ -393,6 +394,7 @@ export function ProductFormModal({
       const result = await saveProduct({
         id: product?.id,
         name: trimmedName,
+        barcode: barcode.trim(),
         categoryId: useNewCategory ? null : categoryId || null,
         newCategoryName: useNewCategory ? trimmedCategory : null,
         unitName: useNewUnit ? null : unitName,
@@ -695,6 +697,25 @@ export function ProductFormModal({
               </div>
 
               <div>
+                <label htmlFor="product-barcode" className={LABEL_CLASS}>
+                  Barcode (opsional)
+                </label>
+                <input
+                  id="product-barcode"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={barcode}
+                  onChange={(event) => setBarcode(event.target.value.slice(0, 80))}
+                  placeholder="Pindai atau masukkan kode batang"
+                  className={"mt-1 " + INPUT_CLASS}
+                />
+                <p className="mt-1 text-[11px] text-slate-400 dark:text-slate-500">
+                  SKU dibuat otomatis. Barcode digunakan kasir untuk pemindaian.
+                </p>
+              </div>
+
+              <div>
                 <label htmlFor="product-unit" className={LABEL_CLASS}>
                   Satuan
                 </label>
@@ -810,17 +831,19 @@ export function ProductFormModal({
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="product-stock" className={LABEL_CLASS}>
-                    Stok Saat Ini
-                  </label>
-                  <QtyInput
-                    id="product-stock"
-                    value={stock}
-                    onChange={setStock}
-                    max={6}
-                  />
-                </div>
+                {!product && (
+                  <div>
+                    <label htmlFor="product-stock" className={LABEL_CLASS}>
+                      Stok Awal
+                    </label>
+                    <QtyInput
+                      id="product-stock"
+                      value={stock}
+                      onChange={setStock}
+                      max={6}
+                    />
+                  </div>
+                )}
                 <div>
                   <label htmlFor="product-min-stock" className={LABEL_CLASS}>
                     Stok Minimum

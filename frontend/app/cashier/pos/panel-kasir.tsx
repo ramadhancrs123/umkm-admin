@@ -49,7 +49,7 @@ type Parkir = {
   Waktu?: string;
 };
 
-export function KasirPanel({ }: { goToken?: string }) {
+export function KasirPanel() {
   const toast = useToast();
   const [produk, setProduk] = useState<Produk[]>([]);
   const [saring, setSaring] = useState("");

@@ -10,13 +10,19 @@
 import Link from "next/link";
 import {
   Activity,
+  ArrowLeftRight,
   Boxes,
   Database,
   Calculator,
   Flag,
+  Factory,
+  FlaskConical,
+  ClipboardList,
   Home,
   Monitor,
   Package,
+  PackageCheck,
+  Warehouse,
   Receipt,
   Settings,
   Settings2,
@@ -52,6 +58,12 @@ const IKON: Record<ShellIcon, LucideIcon> = {
   flag: Flag,
   monitor: Monitor,
   settings2: Settings2,
+  factory: Factory,
+  flask: FlaskConical,
+  clipboard: ClipboardList,
+  warehouse: Warehouse,
+  "package-check": PackageCheck,
+  transfer: ArrowLeftRight,
 }
 
 export function SidebarNavSection({

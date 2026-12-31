@@ -8,6 +8,8 @@
 
 > Sistem operasi untuk warung dan UMKM Indonesia — kasir (POS), manajemen stok, laporan penjualan, dan analitik dalam satu platform.
 
+> **Deployment pada fork ini:** backend Go + frontend Next.js memakai Supabase PostgreSQL. Migrasi hosted wajib melalui Supabase CLI; konfigurasi Vercel Services dan panduan variabel lingkungan ada di [docs/deployment/SUPABASE-VERCEL.md](docs/deployment/SUPABASE-VERCEL.md).
+
 
 <p align="center">
   <a href="LICENSE">

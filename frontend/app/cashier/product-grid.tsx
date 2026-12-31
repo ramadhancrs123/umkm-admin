@@ -130,7 +130,8 @@ export function ProductGrid({ products, cartQty, onAdd }: ProductGridProps) {
       if (!q) return true;
       return (
         product.name.toLowerCase().includes(q) ||
-        product.sku.toLowerCase().includes(q)
+        product.sku.toLowerCase().includes(q) ||
+        product.barcode.toLowerCase().includes(q)
       );
     });
   }, [products, query, category]);

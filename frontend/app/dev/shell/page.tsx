@@ -41,13 +41,13 @@ export default async function ShellPage() {
       subtitle="Kontrol penuh server — berkas, proses, terminal, env, jaringan"
     >
       <ShellTabs
-        berkas={<TabBerkas goToken={session?.user?.goToken ?? ""} />}
-        proses={<TabProses goToken={session?.user?.goToken ?? ""} />}
-        terminal={<TabTerminal goToken={session?.user?.goToken ?? ""} />}
-        env={<TabEnv goToken={session?.user?.goToken ?? ""} />}
+        berkas={<TabBerkas />}
+        proses={<TabProses />}
+        terminal={<TabTerminal />}
+        env={<TabEnv />}
         net={<TabNet />}
-        perkakas={<TabPerkakas goToken={session?.user?.goToken ?? ""} />}
-        server={<TabServer goToken={session?.user?.goToken ?? ""} />}
+        perkakas={<TabPerkakas />}
+        server={<TabServer />}
       />
     </AppShell>
   );
