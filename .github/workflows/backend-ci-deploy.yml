@@ -35,6 +35,12 @@ jobs:
           go-version-file: backend/go.mod
           cache: true
           cache-dependency-path: backend/go.sum
+      - name: Validate deployment scripts, sudoers and systemd units
+        run: |
+          set -euo pipefail
+          bash -n ops/deploy/umkm-os-deploy.sh ops/deploy/umkm-os-check-release.sh
+          sudo visudo -cf ops/sudoers/umkm-deploy
+          systemd-analyze verify ops/systemd/umkm-os-backend.service ops/systemd/umkm-os-release-check.service ops/systemd/umkm-os-release-check.timer
       - name: Go vet
         working-directory: backend
         run: go vet ./...
@@ -151,7 +157,7 @@ jobs:
           cp ops/docker-compose.production.yml dist/compose.production.yml
           printf '%s\n' "$IMAGE_TAG" > dist/image-reference.txt
           docker save --output dist/umkm-os-backend-image.tar "$IMAGE_TAG"
-          sha256sum dist/umkm-os-backend-image.tar dist/compose.production.yml dist/image-reference.txt > dist/SHA256SUMS
+          (cd dist && sha256sum umkm-os-backend-image.tar compose.production.yml image-reference.txt > SHA256SUMS)
           export COMPOSE_SHA="$(sha256sum dist/compose.production.yml | cut -d' ' -f1)"
           python3 - <<'PY'
           import json, os
@@ -205,12 +211,12 @@ jobs:
           ARCHIVE="$RUNNER_TEMP/release/umkm-os-release.tar.gz"
           test -s "$ARCHIVE"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ARCHIVE" --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$TAG" "$ARCHIVE" \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --title "UMKM-OS Docker Backend $GITHUB_SHA" \
-              --notes "Immutable Linux AMD64 Docker image. Commit: $GITHUB_SHA. The VPS pulls this release over HTTPS."
+            echo "Release tag already exists; refusing to mutate an immutable release." >&2
+            exit 1
           fi
+          gh release create "$TAG" "$ARCHIVE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "UMKM-OS Docker Backend $GITHUB_SHA" \
+            --notes "Immutable Linux AMD64 Docker image. Commit: $GITHUB_SHA. The VPS pulls this release over HTTPS."
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets

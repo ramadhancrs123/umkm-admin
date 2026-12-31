@@ -73,7 +73,7 @@ PY
 fi
 
 if [[ "$ACTIVE_SHA" == "$SHA" ]]; then
-  sudo -n "$DEPLOY_SCRIPT" "$SHA" "$ASSET_DIGEST"
+  sudo -n "$DEPLOY_SCRIPT" --repair "$SHA"
   exit 0
 fi
 

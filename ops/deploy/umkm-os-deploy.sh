@@ -16,6 +16,45 @@ IMAGE_REPOSITORY="umkm-os-backend"
 fail() { printf 'DEPLOY ERROR: %s\n' "$*" >&2; exit 1; }
 
 [[ "$EUID" -eq 0 ]] || fail "must run as root through the restricted sudo rule"
+if [[ "${1:-}" == "--repair" ]]; then
+  [[ "$#" -eq 2 ]] || fail "repair mode expects exactly one commit SHA"
+  SHA="$2"
+  [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || fail "repair commit SHA must be 40 lowercase hex characters"
+  [[ -L "$CURRENT_LINK" && -s "$CURRENT_LINK/build-info.json" ]] || fail "active release metadata is missing"
+  ACTIVE_SHA="$(python3 - "$CURRENT_LINK/build-info.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1], "r", encoding="utf-8") as source:
+    info = json.load(source)
+print(info.get("commit", ""))
+PY
+)"
+  [[ "$ACTIVE_SHA" == "$SHA" ]] || fail "repair SHA does not match the active release"
+  healthy=false
+  for attempt in $(seq 1 45); do
+    if curl --silent --show-error --fail --max-time 3 "$HEALTH_URL" >/dev/null 2>&1; then
+      healthy=true
+      break
+    fi
+    sleep 2
+  done
+  if [[ "$healthy" != true ]]; then
+    systemctl restart "$SYSTEMD_UNIT" || fail "backend restart failed in repair mode"
+    healthy=false
+    for attempt in $(seq 1 45); do
+      if curl --silent --show-error --fail --max-time 3 "$HEALTH_URL" >/dev/null 2>&1; then
+        healthy=true
+        break
+      fi
+      sleep 2
+    done
+  fi
+  [[ "$healthy" == true ]] || fail "active Docker release remains unhealthy after repair"
+  systemctl enable "$SYSTEMD_UNIT"
+  printf 'REPAIR OK: %s\\n' "$SHA"
+  exit 0
+fi
+
 [[ "$#" -eq 2 ]] || fail "expected commit SHA and GitHub asset digest"
 SHA="$1"
 ASSET_DIGEST="$2"
