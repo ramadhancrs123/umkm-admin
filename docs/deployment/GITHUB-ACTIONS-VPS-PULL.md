@@ -36,6 +36,8 @@ The VPS Docker Engine is 29.10.2 and Compose is 5.8.1. The poller does not recei
 
 ## Permissions
 - umkm-deploy is a non-login poller account.
+- /usr/local/sbin/umkm-os-check-release is root:root mode 0755: the service account may execute/read it but cannot modify it.
+- /usr/local/sbin/umkm-os-deploy is root:root mode 0750: the poller cannot execute it directly and must use the narrowly scoped sudo rule.
 - Only /opt/umkm-os/incoming is writable by umkm-deploy; /opt/umkm-os and release directories remain root-owned.
 - The poller can invoke only /usr/local/sbin/umkm-os-deploy through its restricted sudo rule.
 - The root helper accepts exactly a 40-character commit SHA plus GitHub SHA256 digest.
