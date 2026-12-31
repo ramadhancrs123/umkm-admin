@@ -15,8 +15,8 @@ services:
       LOG_DIR: /app/logs
       AI_DATA_DIR: /app/aidata
       BACKUP_DIR: /app/backups
-      DB_AUTO_MIGRATE: "false"
-      DB_AUTO_SEED: "false"
+      DB_AUTO_MIGRATE: "${DB_AUTO_MIGRATE:-false}"
+      DB_AUTO_SEED: "${DB_AUTO_SEED:-false}"
       DATABASE_REPLICA_URL: ""
       DB_REFRESH_SECONDS: "0"
       BACKUP_INTERVAL_SECONDS: "0"
