@@ -118,6 +118,10 @@ services:
     environment:
       TZ: Asia/Jakarta
       PORT: "8080"
+      # Migration + seed default hanya untuk PostgreSQL lokal yang terisolasi.
+      # Production memakai ops/docker-compose.production.yml dengan keduanya false.
+      DB_AUTO_MIGRATE: "${DB_AUTO_MIGRATE:-true}"
+      DB_AUTO_SEED: "${DB_AUTO_SEED:-true}"
       # CORS mengikuti port frontend di sisi HOST (browser selalu datang
       # dari localhost). Panggilan server-ke-server dalam jaringan
       # docker memakai http://backend:8080 dan tidak lewat CORS.
