@@ -14,7 +14,7 @@ import {
 // TAB 1 UMKM2Shell: PENJELAJAH BERKAS dalam penjara.
 // ls GET /shell/fs?path= · cat GET /shell/fs/cat · unduh GET
 // /shell/fs/unduh · tulis PUT /shell/fs · hapus DELETE /shell/fs.
-const API = process.env.API_URL ?? "http://localhost:8080";
+const API = "/api/go";
 
 type Entri = {
   name: string;
@@ -25,7 +25,7 @@ type Entri = {
   mod_time: string;
 };
 
-export function TabBerkas({ goToken }: { goToken: string }) {
+export function TabBerkas() {
   const [path, setPath] = useState("");
   const [entri, setEntri] = useState<Entri[]>([]);
   const [pesan, setPesan] = useState<string | null>(null);
@@ -44,8 +44,7 @@ export function TabBerkas({ goToken }: { goToken: string }) {
       setPesan(null);
       setPratinjau(null);
       const res = await fetch(
-        `${API}/api/v1/shell/fs?path=${encodeURIComponent(p)}`,
-        { headers: { Authorization: `Bearer ${goToken}` } },
+        `${API}/shell/fs?path=${encodeURIComponent(p)}`,
       );
       const json = (await res.json()) as {
         success: boolean;
@@ -59,7 +58,7 @@ export function TabBerkas({ goToken }: { goToken: string }) {
       setEntri(json.data.entri);
       setPath(p);
     },
-    [goToken],
+    [],
   );
 
   useEffect(() => {
@@ -80,8 +79,7 @@ export function TabBerkas({ goToken }: { goToken: string }) {
   const lihat = async (p: string) => {
     setPesan(null);
     const res = await fetch(
-      `${API}/api/v1/shell/fs/cat?path=${encodeURIComponent(p)}`,
-      { headers: { Authorization: `Bearer ${goToken}` } },
+      `${API}/shell/fs/cat?path=${encodeURIComponent(p)}`,
     );
     const json = (await res.json()) as {
       success: boolean;
@@ -99,10 +97,9 @@ export function TabBerkas({ goToken }: { goToken: string }) {
     if (!pratinjau) return;
     setMenyimpan(true);
     try {
-      const res = await fetch(`${API}/api/v1/shell/fs`, {
+      const res = await fetch(`${API}/shell/fs`, {
         method: "PUT",
         headers: {
-          Authorization: `Bearer ${goToken}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ path: pratinjau.path, isi: pratinjau.isi }),
@@ -119,8 +116,7 @@ export function TabBerkas({ goToken }: { goToken: string }) {
 
   const unduh = async (p: string) => {
     const res = await fetch(
-      `${API}/api/v1/shell/fs/unduh?path=${encodeURIComponent(p)}`,
-      { headers: { Authorization: `Bearer ${goToken}` } },
+      `${API}/shell/fs/unduh?path=${encodeURIComponent(p)}`,
     );
     if (!res.ok) {
       setPesan(`unduh gagal (${res.status})`);
@@ -144,8 +140,8 @@ export function TabBerkas({ goToken }: { goToken: string }) {
     setKonfirmasiHapus(null);
     if (!p) return;
     const res = await fetch(
-      `${API}/api/v1/shell/fs?path=${encodeURIComponent(p)}`,
-      { method: "DELETE", headers: { Authorization: `Bearer ${goToken}` } },
+      `${API}/shell/fs?path=${encodeURIComponent(p)}`,
+      { method: "DELETE" },
     );
     const json = (await res.json()) as {
       success: boolean;

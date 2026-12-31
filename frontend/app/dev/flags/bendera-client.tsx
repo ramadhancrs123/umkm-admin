@@ -13,13 +13,7 @@ type Baris = {
   keterangan: string;
 };
 
-export function BenderaClient({
-  baris,
-  goToken,
-}: {
-  baris: Baris[];
-  goToken: string;
-}) {
+export function BenderaClient({ baris }: { baris: Baris[] }) {
   const router = useRouter();
   const [nilai, setNilai] = useState<Record<string, boolean>>(
     Object.fromEntries(baris.map((b) => [b.key, b.value])),
@@ -32,11 +26,10 @@ export function BenderaClient({
     setPesan(null);
     try {
       const res = await fetch(
-        `${process.env.API_URL ?? "http://localhost:8080"}/api/v1/admin/flags`,
+        `/api/go/admin/flags`,
         {
           method: "PUT",
           headers: {
-            Authorization: `Bearer ${goToken}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ key: kunci, value: !nilai[kunci] }),

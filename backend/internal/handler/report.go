@@ -546,7 +546,7 @@ func buildProfitSummary(ctx context.Context, days int, outletID int64) (ProfitSu
 
 	rows, err := db.Pool.Query(ctx, `
     SELECT ti.product_id, COALESCE(p.name, ti.product_name), COALESCE(p.unit, 'pcs'),
-           SUM(ti.qty), SUM(ti.subtotal), SUM(ti.qty * COALESCE(p.cost, 0))
+           SUM(ti.qty), SUM(ti.subtotal), SUM(ti.qty * COALESCE(ti.unit_cost_snapshot, p.cost, 0))
     FROM transaction_items ti
     JOIN transactions t ON t.id = ti.transaction_id
     LEFT JOIN products p ON p.id = ti.product_id

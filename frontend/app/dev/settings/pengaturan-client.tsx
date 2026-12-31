@@ -15,13 +15,7 @@ type Baris = {
   keterangan: string;
 };
 
-export function PengaturanClient({
-  baris,
-  goToken,
-}: {
-  baris: Baris[];
-  goToken: string;
-}) {
+export function PengaturanClient({ baris }: { baris: Baris[] }) {
   const router = useRouter();
   const [nilai, setNilai] = useState<Record<string, string>>(
     Object.fromEntries(baris.map((b) => [b.key, b.value])),
@@ -36,11 +30,10 @@ export function PengaturanClient({
     setOke(null);
     try {
       const res = await fetch(
-        `${process.env.API_URL ?? "http://localhost:8080"}/api/v1/admin/settings`,
+        `/api/go/admin/settings`,
         {
           method: "PUT",
           headers: {
-            Authorization: `Bearer ${goToken}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ key: kunci, value: nilai[kunci] }),

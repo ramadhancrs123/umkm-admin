@@ -16,6 +16,7 @@ type GoProduct = {
   id: number;
   name: string;
   sku: string | null;
+  barcode: string | null;
   category: string;
   price: number;
   cost: number;
@@ -80,6 +81,7 @@ export default async function OwnerProductsPage() {
         id: String(product.id),
         name: product.name,
         sku: product.sku ?? "",
+        barcode: product.barcode ?? "",
         // Era backend-go: kategori adalah teks pada produk, namanya
         // sekaligus menjadi id di seluruh form.
         categoryId: product.category || null,

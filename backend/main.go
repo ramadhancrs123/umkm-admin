@@ -169,11 +169,13 @@ func main() {
 			priv.Get("/my/outlet", handler.MyOutlet)
 
 			priv.Get("/products", handler.ListProducts)
+			priv.With(handler.RequireBusinessPermission("pos.sell")).Get("/pos/finished-goods-lots", handler.ManufacturingListFinishedGoodsLots)
 			priv.Get("/products/{id}", handler.GetProduct)
 
 			priv.Post("/transactions", handler.CreateTransaction)
 			priv.Get("/transactions", handler.ListTransactions)
 			priv.Get("/transactions/{id}", handler.GetTransaction)
+			priv.With(handler.RequireBusinessPermission("pos.refund")).Post("/transactions/{id}/refund", handler.RefundTransaction)
 
 			// Serah terima (v1.3.0): antrean penyajian + aksi staf
 			// (OWNER / CASHIER / DEVELOPER — semua peran yang jualan).
@@ -206,6 +208,64 @@ func main() {
 				ks.Get("/quick-keys", handler.KasirQuickKeys)
 				ks.Get("/barcode/{kode}", handler.KasirBarcodeLookup)
 			})
+			priv.Route("/manufacturing", func(mf chi.Router) {
+				mf.With(handler.RequireBusinessPermission("inventory.view")).Get("/units", handler.ManufacturingListUnits)
+				mf.With(handler.RequireBusinessPermission("inventory.view")).Get("/materials", handler.ManufacturingListMaterials)
+				mf.With(handler.RequireBusinessPermission("inventory.view")).Get("/materials/{id}/price-history", handler.ManufacturingListMaterialPriceHistory)
+				mf.With(handler.RequireBusinessPermission("inventory.view")).Get("/material-categories", handler.ManufacturingListMaterialCategories)
+				mf.With(handler.RequireBusinessPermission("inventory.manage")).Post("/material-categories", handler.ManufacturingCreateMaterialCategory)
+				mf.With(handler.RequireBusinessPermission("inventory.view")).Get("/material-lots", handler.ManufacturingListMaterialLots)
+				mf.With(handler.RequireBusinessPermission("inventory.view")).Get("/outlets/{id}/packaged-products", handler.ManufacturingListOutletPackagedProducts)
+				mf.With(handler.RequireBusinessPermission("inventory.manage")).Post("/materials", handler.ManufacturingCreateMaterial)
+				mf.With(handler.RequireBusinessPermission("inventory.manage")).Post("/materials/{id}/conversions", handler.ManufacturingCreateMaterialConversion)
+				mf.With(handler.RequireBusinessPermission("inventory.receive")).Post("/materials/{id}/receive", handler.ManufacturingReceiveMaterial)
+				mf.With(handler.RequireBusinessPermission("inventory.view")).Get("/products", handler.ManufacturingListBusinessProducts)
+				mf.With(handler.RequireBusinessPermission("inventory.manage")).Post("/products", handler.ManufacturingCreateBusinessProduct)
+				mf.With(handler.RequireBusinessPermission("inventory.view")).Get("/product-categories", handler.ManufacturingListBusinessProductCategories)
+				mf.With(handler.RequireBusinessPermission("inventory.manage")).Post("/product-categories", handler.ManufacturingCreateBusinessProductCategory)
+				mf.With(handler.RequireBusinessPermission("recipe.view")).Get("/recipes", handler.ManufacturingListRecipes)
+				mf.With(handler.RequireBusinessPermission("recipe.view")).Get("/recipes/{id}", handler.ManufacturingGetRecipe)
+				mf.With(handler.RequireBusinessPermission("recipe.manage")).Post("/recipes", handler.ManufacturingCreateRecipe)
+				mf.With(handler.RequireBusinessPermission("recipe.view")).Post("/recipes/calculate", handler.ManufacturingCalculateRecipe)
+				mf.With(handler.RequireBusinessPermission("recipe.approve")).Post("/recipes/{id}/approve", handler.ManufacturingApproveRecipe)
+				mf.With(handler.RequireBusinessPermission("production.view")).Get("/batches", handler.ManufacturingListBatches)
+				mf.With(handler.RequireBusinessPermission("production.create")).Post("/batches", handler.ManufacturingCreateBatch)
+				mf.With(handler.RequireBusinessPermission("production.view")).Get("/batches/{id}", handler.ManufacturingBatchDetailV2)
+				mf.With(handler.RequireBusinessPermission("production.view")).Get("/batches/{id}/checks", handler.ManufacturingListBatchChecks)
+				mf.With(handler.RequireBusinessPermission("production.view")).Get("/batches/{id}/process-steps", handler.ManufacturingListBatchProcessSteps)
+				mf.With(handler.RequireBusinessPermission("production.view")).Get("/batches/{id}/measurements", handler.ManufacturingListBatchMeasurements)
+				mf.With(handler.RequireBusinessPermission("production.complete")).Post("/batches/{id}/measurements", handler.ManufacturingAddBatchMeasurement)
+				mf.With(handler.RequireBusinessPermission("production.start")).Post("/batches/{id}/process-steps/{step_code}/start", handler.ManufacturingStartBatchProcessStep)
+				mf.With(handler.RequireBusinessPermission("production.complete")).Post("/batches/{id}/process-steps/{step_code}/complete", handler.ManufacturingCompleteBatchProcessStep)
+				mf.With(handler.RequireBusinessPermission("production.start")).Put("/batches/{id}/start", handler.ManufacturingStartBatch)
+				mf.With(handler.RequireBusinessPermission("production.start")).Post("/batches/{id}/materials/{material_id}/issue", handler.ManufacturingAddBatchMaterialIssue)
+				mf.With(handler.RequireBusinessPermission("production.complete")).Post("/batches/{id}/costs", handler.ManufacturingAddBatchCost)
+				mf.With(handler.RequireBusinessPermission("production.complete")).Put("/batches/{id}/complete", handler.ManufacturingCompleteBatch)
+				mf.With(handler.RequireBusinessPermission("production.qc")).Post("/batches/{id}/checks", handler.ProductionAddBatchCheck)
+				mf.With(handler.RequireBusinessPermission("production.qc")).Post("/batches/{id}/checks/bulk", handler.ProductionSaveBatchChecksBulk)
+				mf.With(handler.RequireBusinessPermission("production.release")).Put("/batches/{id}/release", handler.ManufacturingReleaseBatch)
+				mf.With(handler.RequireBusinessPermission("inventory.view")).Get("/bulk-lots", handler.ManufacturingListBulkLots)
+				mf.With(handler.RequireBusinessPermission("packaging.view")).Get("/packaging-batch-options", handler.ManufacturingListPackagingBatchOptions)
+				mf.With(handler.RequireBusinessPermission("packaging.view")).Get("/packaging-profiles", handler.ManufacturingListPackagingProfiles)
+				mf.With(handler.RequireBusinessPermission("packaging.manage")).Post("/packaging-configurations", handler.ManufacturingSavePackagingConfiguration)
+				mf.With(handler.RequireBusinessPermission("packaging.execute")).Post("/packaging-records", handler.ManufacturingRecordPackaging)
+				mf.With(handler.RequireBusinessPermission("packaging.manage")).Post("/packaging-profiles", handler.ManufacturingCreatePackagingProfile)
+				mf.With(handler.RequireBusinessPermission("packaging.manage")).Post("/packaging-profiles/{id}/outlets", handler.ManufacturingMapPackagingProfileOutlet)
+				mf.With(handler.RequireBusinessPermission("packaging.view")).Get("/packaging-runs", handler.ManufacturingListPackagingRuns)
+				mf.With(handler.RequireBusinessPermission("packaging.view")).Get("/packaging-runs/{id}/checks", handler.ManufacturingListPackagingChecks)
+				mf.With(handler.RequireBusinessPermission("packaging.manage")).Post("/packaging-runs", handler.ManufacturingCreatePackagingRun)
+				mf.With(handler.RequireBusinessPermission("packaging.execute")).Put("/packaging-runs/{id}/start", handler.ManufacturingStartPackagingRun)
+				mf.With(handler.RequireBusinessPermission("packaging.execute")).Put("/packaging-runs/{id}/complete", handler.ManufacturingCompletePackagingRun)
+				mf.With(handler.RequireBusinessPermission("packaging.execute")).Post("/packaging-runs/{id}/checks", handler.ManufacturingAddPackagingCheck)
+				mf.With(handler.RequireBusinessPermission("packaging.execute")).Post("/packaging-runs/{id}/checks/bulk", handler.ManufacturingRecheckAtomicPackaging)
+				mf.With(handler.RequireBusinessPermission("packaging.execute")).Post("/packaging-runs/{id}/costs", handler.ManufacturingAddPackagingCost)
+				mf.With(handler.RequireBusinessPermission("packaging.release")).Put("/packaging-runs/{id}/release", handler.ManufacturingReleasePackagingRun)
+				mf.With(handler.RequireBusinessPermission("inventory.view")).Get("/transfers", handler.ManufacturingListTransfers)
+				mf.With(handler.RequireBusinessPermission("inventory.view")).Get("/transfers/{id}", handler.ManufacturingGetTransfer)
+				mf.With(handler.RequireBusinessPermission("inventory.transfer")).Post("/transfers", handler.ManufacturingCreateTransfer)
+				mf.With(handler.RequireBusinessPermission("inventory.transfer")).Put("/transfers/{id}/ship", handler.ManufacturingShipTransfer)
+				mf.With(handler.RequireBusinessPermission("inventory.transfer")).Put("/transfers/{id}/receive", handler.ManufacturingReceiveTransfer)
+			})
 		})
 
 		// Khusus OWNER & DEVELOPER (era pra-multi-outlet — 1.1.0
@@ -222,7 +282,13 @@ func main() {
 			// Outlet (v1.4.0): identitas warung milik Go — dibaca
 			// konsol dev, form akun, dan pengaturan outlet.
 			mgr.Get("/outlets", handler.ListOutlets)
+			mgr.Post("/outlets", handler.ManufacturingCreateOutlet)
 			mgr.Get("/outlets/{id}", handler.GetOutlet)
+			mgr.Get("/outlets/{id}/members", handler.ManufacturingListOutletMembers)
+			mgr.Get("/outlets/{id}/members/{user_id}/permissions", handler.ManufacturingListMemberPermissions)
+			mgr.Put("/outlets/{id}/members/{user_id}/permissions", handler.ManufacturingSetMemberPermissions)
+			mgr.Post("/outlets/{id}/members", handler.ManufacturingAddOutletMember)
+			mgr.Delete("/outlets/{id}/members/{user_id}", handler.ManufacturingRemoveOutletMember)
 			mgr.Put("/outlets/{id}", handler.UpdateOutlet)
 			mgr.Post("/outlets/{id}/logo", handler.UploadOutletLogo)
 			mgr.Delete("/outlets/{id}/logo", handler.DeleteOutletLogo)
@@ -250,7 +316,6 @@ func main() {
 
 			// Refund (v1.3.0): aksi paling sensitif — uang kembali +
 			// stok naik; hanya OWNER / DEVELOPER, atomik, berjejak.
-			mgr.Post("/transactions/{id}/refund", handler.RefundTransaction)
 
 			// Log sistem (untuk dibaca di frontend nanti)
 			mgr.Get("/logs", handler.ListLogFiles)
@@ -272,6 +337,35 @@ func main() {
 			mgr.Post("/admin/backup/run", handler.BackupRun)
 			mgr.Post("/admin/backup/{nama}/restore", handler.BackupRestore)
 			mgr.Get("/admin/backup/{nama}/download", handler.BackupDownload)
+
+			// Manajemen produksi manufaktur (v3.0.0): resep ter-versioning,
+			// bahan baku + penerimaan, eksperimen, batch, QC, dan rilis stok
+			// barang jadi. Semua endpoint terscope ke outlet pemanggil.
+
+			mgr.Route("/production", func(pr chi.Router) {
+				pr.Get("/overview", handler.ProductionOverview)
+				pr.Get("/materials", handler.ProductionListMaterials)
+				pr.Post("/materials", handler.ProductionCreateMaterial)
+				pr.Post("/materials/{id}/receive", handler.ProductionReceiveMaterial)
+				pr.Get("/material-movements", handler.ProductionListMaterialMovements)
+				pr.Get("/experiments", handler.ProductionListExperiments)
+				pr.Post("/experiments", handler.ProductionCreateExperiment)
+				pr.Put("/experiments/{id}", handler.ProductionUpdateExperiment)
+				pr.Get("/experiments/{id}/measurements", handler.ProductionListExperimentMeasurements)
+				pr.Post("/experiments/{id}/measurements", handler.ProductionCreateExperimentMeasurement)
+				pr.Get("/recipes", handler.ProductionListRecipes)
+				pr.Post("/recipes", handler.ProductionCreateRecipe)
+				pr.Get("/batches", handler.ProductionListBatches)
+				pr.Post("/batches", handler.ProductionCreateBatch)
+				pr.Get("/batches/{id}/detail", handler.ProductionBatchDetail)
+				pr.Put("/batches/{id}/start", handler.ProductionStartBatch)
+				pr.Put("/batches/{id}/measurements", handler.ProductionUpdateBatchMeasurements)
+				pr.Put("/batches/{id}/materials", handler.ProductionSetMaterialUsage)
+				pr.Post("/batches/{id}/costs", handler.ProductionAddBatchCost)
+				pr.Post("/batches/{id}/checks", handler.ProductionAddBatchCheck)
+				pr.Put("/batches/{id}/complete", handler.ProductionCompleteBatch)
+				pr.Put("/batches/{id}/release", handler.ProductionReleaseBatch)
+			})
 
 			// Laporan pemilik (v1.9.0): analitik, stok/margin, kas
 			// laci, pelanggan, opname. Outlet dibatasi ke outlet
@@ -364,7 +458,7 @@ func main() {
 			dev.Get("/admin/health", handler.SystemHealth)
 			dev.Get("/admin/metrics", handler.SystemMetrics)
 
-			dev.Post("/outlets", handler.CreateOutlet)
+			dev.Post("/outlets", handler.ManufacturingCreateOutlet)
 			dev.Post("/outlets/{id}/maintenance-session", handler.EnterMaintenanceSession)
 			dev.Delete("/outlets/{id}/maintenance-session", handler.ExitMaintenanceSession)
 		})

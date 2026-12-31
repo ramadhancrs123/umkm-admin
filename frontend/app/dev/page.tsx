@@ -72,21 +72,55 @@ export default async function DevConsolePage() {
   // Hanya DEVELOPER boleh melihat konsol ini, owner & kasir punya
   // halamannya sendiri dan tidak boleh membaca data lintas outlet.
   if (session.user.role !== "DEVELOPER") redirect("/");
-  if (!session.user.goToken) {
-    throw new Error("Sesi tidak memiliki token backend, silakan login ulang.");
-  }
+  if (!session.user.goToken) redirect("/login");
 
   const outlet = await getOutletContext();
 
   // v2.0.0: statistik per-outlet + 20 jejak audit terbaru, semuanya dari
-  // backend-go. Konsol super-user gagal keras bila backend mati, tidak
-  // ada angka lama yang bisa tertukar dengan kondisi sekarang.
+  // backend-go. Jangan tampilkan angka lama bila data terbaru gagal dibaca.
   const [statsRes, auditRes] = await Promise.all([
     goFetch<GoOutletStat[]>(session.user.goToken, "/reports/by-outlet"),
     goFetch<{ rows: GoAuditRow[] }>(session.user.goToken, "/audit-logs?limit=20"),
   ]);
   if (!statsRes.ok) {
-    throw new Error(statsRes.message);
+    if (statsRes.status === 401) redirect("/login");
+
+    return (
+      <AppShell
+        role="DEVELOPER"
+        user={userMenuUser(session)}
+        outlet={{
+          name: outlet?.name ?? "Konsol Developer",
+          logoUrl: outlet ? outletLogoUrl(outlet) : null,
+          address: outlet?.address ?? null,
+        }}
+        crumb="Konsol Developer"
+        title="Ringkasan"
+        subtitle={outlet?.name ?? "Pantauan lintas outlet"}
+      >
+        <section className="glass-card flex flex-col items-start gap-4 rounded-2xl p-5 sm:flex-row sm:items-center sm:p-6">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400">
+            <TriangleAlert className="h-5 w-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-bold text-shell-ink">
+              Ringkasan belum dapat dimuat
+            </h2>
+            <p className="mt-1 text-sm leading-relaxed text-shell-muted">
+              {statsRes.status === 503
+                ? statsRes.message
+                : "Terjadi kendala saat mengambil data terbaru. Silakan coba kembali."}
+            </p>
+          </div>
+          <Link
+            href="/dev"
+            className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl bg-shell-primary px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90"
+          >
+            Coba lagi
+          </Link>
+        </section>
+      </AppShell>
+    );
   }
   const outlets = statsRes.data;
   const auditRows = auditRes.ok ? auditRes.data.rows : [];

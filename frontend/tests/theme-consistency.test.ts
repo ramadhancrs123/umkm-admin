@@ -155,7 +155,7 @@ describe("kit UI buatan sendiri v1.0.0", () => {
   it("useToast aman dipakai tanpa provider (tidak pernah melempar)", () => {
     const toast = baca("components/ui/toast.tsx");
     expect(toast).toContain("export function useToast");
-    expect(toast).toContain("?? {");
+    expect(toast).toContain("return api ?? fallback;");
   });
 
   it("alert dalam halaman punya empat varian dan peran aria yang benar", () => {

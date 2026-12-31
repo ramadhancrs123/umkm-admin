@@ -78,24 +78,43 @@ func loadOutlet(ctx context.Context, id int64) (*OutletResponse, error) {
 // dev, opsi ikatan outlet di form akun, dan pengaturan. Urut pembuatan
 // (outlet pertama = outlet utama era pra-multi-outlet).
 func ListOutlets(w http.ResponseWriter, r *http.Request) {
-	rows, err := db.Pool.Query(r.Context(), `
-    SELECT o.id, o.name, o.address, o.phone, o.logo_version,
-           (o.logo_data IS NOT NULL), o.is_active, o.created_at,
-           (SELECT COUNT(*) FROM users u
-             WHERE u.outlet_id = o.id AND u.deleted_at IS NULL)
-    FROM outlets o
-    ORDER BY o.created_at ASC, o.id ASC`)
+	c := middleware.User(r)
+	if c == nil {
+		Err(w, http.StatusUnauthorized, "Tidak terautentikasi")
+		return
+	}
+	query := `
+		SELECT o.id,o.name,o.address,o.phone,o.logo_version,
+		       (o.logo_data IS NOT NULL),o.is_active,o.created_at,
+		       (SELECT COUNT(*) FROM users u WHERE u.outlet_id=o.id AND u.deleted_at IS NULL)
+		FROM outlets o
+	`
+	args := []interface{}{}
+	switch c.Role {
+	case "DEVELOPER":
+		query += " ORDER BY o.created_at ASC,o.id ASC"
+	case "OWNER":
+		var businessID int64
+		if err := db.Pool.QueryRow(r.Context(), `SELECT id FROM businesses WHERE owner_user_id=$1 AND status='ACTIVE'`, c.UserID).Scan(&businessID); err != nil {
+			Err(w, http.StatusForbidden, "Bisnis owner tidak ditemukan")
+			return
+		}
+		query += " WHERE o.business_id=$1 ORDER BY o.created_at ASC,o.id ASC"
+		args = append(args, businessID)
+	default:
+		Err(w, http.StatusForbidden, "Tidak memiliki akses ke daftar outlet")
+		return
+	}
+	rows, err := db.Pool.Query(r.Context(), query, args...)
 	if err != nil {
 		Err(w, http.StatusInternalServerError, "Gagal mengambil data outlet")
 		return
 	}
 	defer rows.Close()
-
 	outlets := []OutletResponse{}
 	for rows.Next() {
 		var o OutletResponse
-		if err := rows.Scan(&o.ID, &o.Name, &o.Address, &o.Phone, &o.LogoVersion,
-			&o.HasLogo, &o.IsActive, &o.CreatedAt, &o.UserCount); err != nil {
+		if err := rows.Scan(&o.ID, &o.Name, &o.Address, &o.Phone, &o.LogoVersion, &o.HasLogo, &o.IsActive, &o.CreatedAt, &o.UserCount); err != nil {
 			Err(w, http.StatusInternalServerError, "Gagal membaca data outlet")
 			return
 		}
@@ -121,7 +140,11 @@ func GetOutlet(w http.ResponseWriter, r *http.Request) {
 	// OutletID diambil dari ikatan akun (sama dengan syaratOutlet).
 	if c != nil && c.Role == "OWNER" {
 		milik, okOutlet := outletMilikPemanggil(r.Context(), c.UserID, id)
-		if okOutlet && !milik {
+		if !okOutlet {
+			Err(w, http.StatusInternalServerError, "Gagal memverifikasi hak akses outlet")
+			return
+		}
+		if !milik {
 			Err(w, http.StatusForbidden, "Outlet itu di luar jangkauan Anda")
 			return
 		}
@@ -138,19 +161,27 @@ func GetOutlet(w http.ResponseWriter, r *http.Request) {
 // IDOR guard GetOutlet (run-17). ok=false berarti ikatan tak terbaca
 // (mis. developer tanpa ikatan) — pemanggil memperlakukannya bebas.
 func outletMilikPemanggil(ctx context.Context, userID, outletID int64) (milik bool, ok bool) {
-	var n int
-	if err := db.Pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM users WHERE id = $1 AND outlet_id = $2`,
-		userID, outletID).Scan(&n); err != nil {
+	err := db.Pool.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM users u JOIN outlets o ON o.id=$2
+		WHERE u.id=$1 AND u.deleted_at IS NULL
+		  AND (u.role='DEVELOPER'
+		       OR (u.role='OWNER' AND EXISTS(
+		         SELECT 1 FROM businesses b WHERE b.id=o.business_id AND b.owner_user_id=u.id
+		       ))
+		       OR u.outlet_id=o.id
+		       OR EXISTS(SELECT 1 FROM outlet_members om WHERE om.user_id=u.id AND om.outlet_id=o.id AND om.is_active=TRUE))
+	)`, userID, outletID).Scan(&milik)
+	if err != nil {
 		return false, false
 	}
-	return n > 0, true
+	return milik, true
 }
 
 type OutletPayload struct {
-	Name    string `json:"name"`
-	Address string `json:"address"`
-	Phone   string `json:"phone"`
+	Name       string `json:"name"`
+	Address    string `json:"address"`
+	Phone      string `json:"phone"`
+	BusinessID int64  `json:"business_id,omitempty"`
 }
 
 // POST /api/v1/outlets (DEVELOPER) — outlet baru dari konsol dev.
@@ -159,70 +190,88 @@ type OutletPayload struct {
 func CreateOutlet(w http.ResponseWriter, r *http.Request) {
 	c := middleware.User(r)
 	var req OutletPayload
-	if err := Decode(r, &req); err != nil {
+	if Decode(r, &req) != nil {
 		Err(w, http.StatusBadRequest, "Body request tidak valid")
 		return
 	}
-
-	name := strings.TrimSpace(req.Name)
-	address := strings.TrimSpace(req.Address)
-	phone := strings.TrimSpace(req.Phone)
-
-	fail := func(reason string) {
-		LogAudit(r, c.UserID, "OUTLET_CREATE_FAILED", "outlet", 0, reason)
-	}
-	if len(name) < minOutletNameLength {
-		fail("nama kurang dari 2 karakter")
-		Err(w, http.StatusBadRequest, "Nama outlet minimal 2 karakter.")
+	name, address, phone := strings.TrimSpace(req.Name), strings.TrimSpace(req.Address), strings.TrimSpace(req.Phone)
+	if len(name) < minOutletNameLength || len(name) > maxOutletNameLength || len(address) > maxOutletAddressLength || len(phone) > maxOutletPhoneLength {
+		Err(w, http.StatusBadRequest, "Nama, alamat, atau nomor telepon outlet tidak valid")
 		return
 	}
-	if len(name) > maxOutletNameLength {
-		fail("nama lebih dari 60 karakter")
-		Err(w, http.StatusBadRequest, "Nama outlet maksimal 60 karakter.")
+	businessID := req.BusinessID
+	if businessID <= 0 {
+		var count int
+		if err := db.Pool.QueryRow(r.Context(), `SELECT COUNT(*) FROM businesses WHERE status='ACTIVE'`).Scan(&count); err != nil {
+			Err(w, http.StatusInternalServerError, "Gagal memuat bisnis")
+			return
+		}
+		if count != 1 {
+			Err(w, http.StatusBadRequest, "Developer harus mengirim business_id karena ada lebih dari satu bisnis")
+			return
+		}
+		if err := db.Pool.QueryRow(r.Context(), `SELECT id FROM businesses WHERE status='ACTIVE' ORDER BY id LIMIT 1`).Scan(&businessID); err != nil {
+			Err(w, http.StatusInternalServerError, "Bisnis aktif tidak ditemukan")
+			return
+		}
+	}
+	tx, err := db.Pool.Begin(r.Context())
+	if err != nil {
+		Err(w, http.StatusInternalServerError, "Tidak dapat membuat outlet")
 		return
 	}
-	if len(address) > maxOutletAddressLength {
-		fail("alamat lebih dari 120 karakter")
-		Err(w, http.StatusBadRequest, "Alamat maksimal 120 karakter.")
+	defer tx.Rollback(r.Context())
+	var exists bool
+	if err := tx.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM businesses WHERE id=$1 AND status='ACTIVE')`, businessID).Scan(&exists); err != nil || !exists {
+		Err(w, http.StatusNotFound, "Bisnis tidak ditemukan")
 		return
 	}
-	if len(phone) > maxOutletPhoneLength {
-		fail("telepon lebih dari 32 karakter")
-		Err(w, http.StatusBadRequest, "Nomor telepon maksimal 32 karakter.")
-		return
-	}
-
-	var clash string
-	err := db.Pool.QueryRow(r.Context(),
-		`SELECT name FROM outlets WHERE LOWER(name) = LOWER($1) LIMIT 1`, name).Scan(&clash)
-	if err == nil {
-		reason := "nama kembar dengan outlet \"" + clash + "\""
-		fail(reason)
-		Err(w, http.StatusConflict, fmt.Sprintf("Outlet \"%s\" sudah ada — nama tidak boleh kembar.", clash))
-		return
-	}
-	if err != pgx.ErrNoRows {
+	var duplicate bool
+	if err := tx.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM outlets WHERE business_id=$1 AND lower(name)=lower($2))`, businessID, name).Scan(&duplicate); err != nil {
 		Err(w, http.StatusInternalServerError, "Gagal memeriksa nama outlet")
 		return
 	}
-
+	if duplicate {
+		Err(w, http.StatusConflict, "Nama outlet sudah digunakan pada bisnis ini")
+		return
+	}
 	var o OutletResponse
-	err = db.Pool.QueryRow(r.Context(), `
-    INSERT INTO outlets (name, address, phone)
-    VALUES ($1, $2, $3)
-    RETURNING id, name, address, phone, logo_version,
-              (logo_data IS NOT NULL), is_active, created_at`,
-		name, address, phone,
-	).Scan(&o.ID, &o.Name, &o.Address, &o.Phone, &o.LogoVersion,
-		&o.HasLogo, &o.IsActive, &o.CreatedAt)
-	if err != nil {
+	if err := tx.QueryRow(r.Context(), `INSERT INTO outlets(business_id,name,address,phone)
+		VALUES($1,$2,$3,$4)
+		RETURNING id,name,address,phone,logo_version,(logo_data IS NOT NULL),is_active,created_at`,
+		businessID, name, address, phone).Scan(&o.ID, &o.Name, &o.Address, &o.Phone, &o.LogoVersion, &o.HasLogo, &o.IsActive, &o.CreatedAt); err != nil {
 		Err(w, http.StatusInternalServerError, "Gagal membuat outlet")
 		return
 	}
+	locations := []struct {
+		code, name, kind string
+		isDefault        bool
+	}{
+		{"RAW", "Gudang Bahan Baku", "RAW_MATERIAL", true}, {"PRODUCTION", "Area Produksi", "PRODUCTION", false},
+		{"WIP", "Bahan Dalam Proses", "WIP", false}, {"BULK", "Produk Curah", "BULK_FINISHED", false},
+		{"FINISHED", "Produk Siap Jual", "PACKAGED_FINISHED", false}, {"HOLD", "Karantina Mutu", "QUARANTINE", false},
+	}
+	for _, loc := range locations {
+		if _, err := tx.Exec(r.Context(), `INSERT INTO inventory_locations(business_id,outlet_id,code,name,location_type,is_default)
+			VALUES($1,$2,$3,$4,$5,$6)`, businessID, o.ID, loc.code, loc.name, loc.kind, loc.isDefault); err != nil {
+			Err(w, http.StatusInternalServerError, "Gagal menyiapkan lokasi persediaan")
+			return
+		}
+	}
+	accounts := []struct{ code, name, method string }{{"CASH", "Kas Tunai", "CASH"}, {"QRIS", "QRIS", "QRIS"}, {"DEBIT", "Kartu Debit", "DEBIT"}}
+	for _, account := range accounts {
+		if _, err := tx.Exec(r.Context(), `INSERT INTO business_financial_accounts(business_id,outlet_id,code,name,payment_method)
+			VALUES($1,$2,$3,$4,$5)`, businessID, o.ID, account.code, account.name, account.method); err != nil {
+			Err(w, http.StatusInternalServerError, "Gagal menyiapkan akun keuangan")
+			return
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		Err(w, http.StatusInternalServerError, "Pembuatan outlet gagal disimpan")
+		return
+	}
 	o.UserCount = 0
-
-	LogAudit(r, c.UserID, "CREATE_OUTLET", "outlet", o.ID,
-		o.Name+strings.TrimSpace(" "+address))
+	LogAudit(r, c.UserID, "CREATE_OUTLET", "outlet", o.ID, o.Name+" "+address)
 	Created(w, o)
 }
 
@@ -247,6 +296,17 @@ func UpdateOutlet(w http.ResponseWriter, r *http.Request) {
 	}
 	c := middleware.User(r)
 	ctx := r.Context()
+	if c != nil && c.Role == "OWNER" {
+		allowed, checked := outletMilikPemanggil(ctx, c.UserID, id)
+		if !checked {
+			Err(w, http.StatusInternalServerError, "Gagal memverifikasi hak akses outlet")
+			return
+		}
+		if !allowed {
+			Err(w, http.StatusForbidden, "Outlet itu di luar jangkauan Anda")
+			return
+		}
+	}
 
 	current, err := loadOutlet(ctx, id)
 	if err != nil {

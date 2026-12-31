@@ -81,6 +81,17 @@ func Port() string { return Get("PORT", "8080") }
 func DatabaseURL() string {
 	return Get("DATABASE_URL", "postgres://umkm:umkm@localhost:5432/umkmos?sslmode=disable")
 }
+
+// AutoMigrate mengendalikan migrasi DDL saat proses backend mulai.
+// Pertahankan false untuk Supabase dan seluruh deployment: schema hosted
+// dikelola secara eksplisit melalui Supabase CLI (supabase/migrations).
+// true hanya untuk sandbox PostgreSQL lama yang benar-benar terisolasi.
+func AutoMigrate() bool { return Get("DB_AUTO_MIGRATE", "false") == "true" }
+
+// AutoSeed mengendalikan bootstrap outlet dan akun awal.
+// Aktifkan satu kali pada lingkungan lokal setelah migrasi selesai,
+// kemudian matikan sebelum menjalankan banyak instance / deploy Vercel.
+func AutoSeed() bool       { return Get("DB_AUTO_SEED", "false") == "true" }
 func JWTSecret() string    { return Get("JWT_SECRET", "") }
 func JWTExpiresHours() int { return GetInt("JWT_EXPIRES_H", 24) }
 func ClientURL() string    { return Get("CLIENT_URL", "http://localhost:3000") }

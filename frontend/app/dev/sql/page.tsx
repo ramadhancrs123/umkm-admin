@@ -32,7 +32,7 @@ export default async function SqlPage() {
       title="SQL Console"
       subtitle="Kueri hanya-baca ke database warung"
     >
-      <SqlClient goToken={session?.user?.goToken ?? ""} />
+      <SqlClient />
     </AppShell>
   );
 }

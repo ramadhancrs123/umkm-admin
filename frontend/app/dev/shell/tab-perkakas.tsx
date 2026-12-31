@@ -45,7 +45,7 @@ type WebhookItem = {
   body?: string;
 };
 
-export function TabPerkakas({ goToken }: { goToken: string }) {
+export function TabPerkakas() {
   const toast = useToast();
   const [sibuk, setSibuk] = useState(false);
   const [ikhtisar, setIkhtisar] = useState<Ikhtisar | null>(null);
@@ -66,7 +66,7 @@ export function TabPerkakas({ goToken }: { goToken: string }) {
     } catch {
       // backend tidak terjangkau: biarkan kartu kosong
     }
-  }, [goToken]);
+  }, []);
 
   const muatWebhook = useCallback(async () => {
     try {
@@ -79,7 +79,7 @@ export function TabPerkakas({ goToken }: { goToken: string }) {
     } catch {
       /* kosong */
     }
-  }, [goToken]);
+  }, []);
 
   useEffect(() => {
     void muat();
@@ -474,7 +474,6 @@ export function TabPerkakas({ goToken }: { goToken: string }) {
               if (json?.success) {
                 const res = await fetch(
                   `${API}/v1/shell/perkakas/audit?aksi=${encodeURIComponent(auditAksi)}`,
-                  { headers: { Authorization: `token via proxy` } },
                 );
                 const j = (await res.json()) as {
                   data?: { audit?: { id: number; nama: string; aksi: string; waktu: string }[] };
@@ -524,7 +523,6 @@ export function TabPerkakas({ goToken }: { goToken: string }) {
               );
               const res = await fetch(
                 `${API}/v1/shell/perkakas/bendera?fitur=${encodeURIComponent(benderaFitur)}`,
-                { headers: { Authorization: `token via proxy` } },
               );
               const j = (await res.json()) as { data?: { nyala?: boolean } };
               setBenderaHasil(j.data?.nyala ?? null);
@@ -560,7 +558,7 @@ export function TabPerkakas({ goToken }: { goToken: string }) {
           }
           className="rounded-lg border px-3 py-1.5 text-sm hover:bg-muted"
         >
-          Klaim "demo-klik"
+          Klaim &quot;demo-klik&quot;
         </button>
       </section>
 

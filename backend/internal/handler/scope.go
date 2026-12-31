@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/neuralforgeio/internal/db"
 	"github.com/neuralforgeio/internal/middleware"
@@ -65,45 +66,108 @@ func resolveScopeOutlet(w http.ResponseWriter, r *http.Request) (int64, bool) {
 		Err(w, http.StatusUnauthorized, "Tidak terautentikasi")
 		return 0, false
 	}
-
-	if c.Role == "DEVELOPER" {
-		v := r.URL.Query().Get("outlet_id")
-		if v == "" {
-			Err(w, http.StatusBadRequest,
-				"Parameter outlet_id wajib untuk developer — pilih outlet di konsol dev atau masuk mode maintenance")
-			return 0, false
-		}
-		id, err := strconv.ParseInt(v, 10, 64)
+	requested := int64(0)
+	if raw := strings.TrimSpace(r.URL.Query().Get("outlet_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || id <= 0 {
 			Err(w, http.StatusBadRequest, "Parameter outlet_id tidak valid")
 			return 0, false
 		}
-		var exists bool
-		if err := db.Pool.QueryRow(r.Context(),
-			`SELECT EXISTS(SELECT 1 FROM outlets WHERE id = $1)`, id).Scan(&exists); err != nil || !exists {
-			Err(w, http.StatusNotFound, "Outlet tidak ditemukan")
+		requested = id
+	}
+	if c.Role == "DEVELOPER" {
+		if requested == 0 {
+			Err(w, http.StatusBadRequest, "Parameter outlet_id wajib untuk developer — pilih outlet di konsol dev")
 			return 0, false
 		}
-		return id, true
+		var exists bool
+		if err := db.Pool.QueryRow(r.Context(),
+			`SELECT EXISTS(SELECT 1 FROM outlets WHERE id=$1 AND is_active=TRUE)`, requested).Scan(&exists); err != nil || !exists {
+			Err(w, http.StatusNotFound, "Outlet tidak ditemukan atau nonaktif")
+			return 0, false
+		}
+		return requested, true
 	}
-
-	// OWNER / CASHIER: ikatan akun dibaca segar dari database.
-	var bound *int64
-	if err := db.Pool.QueryRow(r.Context(),
-		`SELECT outlet_id FROM users WHERE id = $1 AND deleted_at IS NULL`, c.UserID,
-	).Scan(&bound); err == nil && bound != nil && *bound > 0 {
-		return *bound, true
-	}
-
-	// Akun tanpa ikatan (era pra-multi-outlet) = outlet utama.
-	var first int64
-	if err := db.Pool.QueryRow(r.Context(),
-		`SELECT id FROM outlets ORDER BY created_at ASC, id ASC LIMIT 1`).Scan(&first); err != nil {
-		Err(w, http.StatusConflict,
-			"Belum ada outlet — minta developer membuat outlet lewat konsol dev terlebih dahulu")
+	if c.Role == "OWNER" {
+		var businessID int64
+		if err := db.Pool.QueryRow(r.Context(),
+			`SELECT b.id FROM businesses b
+			 JOIN business_members bm ON bm.business_id=b.id AND bm.user_id=b.owner_user_id
+			 WHERE b.owner_user_id=$1 AND bm.is_active=TRUE AND b.status='ACTIVE'
+			 LIMIT 1`, c.UserID).Scan(&businessID); err != nil {
+			Err(w, http.StatusForbidden, "Akun owner belum terhubung dengan bisnis aktif")
+			return 0, false
+		}
+		if requested > 0 {
+			var allowed bool
+			if err := db.Pool.QueryRow(r.Context(),
+				`SELECT EXISTS(SELECT 1 FROM outlets WHERE id=$1 AND business_id=$2 AND is_active=TRUE)`,
+				requested, businessID).Scan(&allowed); err != nil || !allowed {
+				Err(w, http.StatusForbidden, "Outlet tidak berada dalam bisnis Anda")
+				return 0, false
+			}
+			return requested, true
+		}
+		var bound *int64
+		if err := db.Pool.QueryRow(r.Context(),
+			`SELECT outlet_id FROM users WHERE id=$1 AND deleted_at IS NULL`, c.UserID).Scan(&bound); err == nil && bound != nil && *bound > 0 {
+			var allowed bool
+			if err := db.Pool.QueryRow(r.Context(),
+				`SELECT EXISTS(SELECT 1 FROM outlets WHERE id=$1 AND business_id=$2 AND is_active=TRUE)`,
+				*bound, businessID).Scan(&allowed); err == nil && allowed {
+				return *bound, true
+			}
+		}
+		var firstID int64
+		var count int
+		if err := db.Pool.QueryRow(r.Context(),
+			`SELECT COUNT(*), COALESCE(MIN(id),0) FROM outlets WHERE business_id=$1 AND is_active=TRUE`,
+			businessID).Scan(&count, &firstID); err != nil || count == 0 {
+			Err(w, http.StatusConflict, "Bisnis belum memiliki outlet aktif")
+			return 0, false
+		}
+		if count == 1 {
+			return firstID, true
+		}
+		Err(w, http.StatusBadRequest, "Pilih outlet aktif dengan parameter outlet_id")
 		return 0, false
 	}
-	return first, true
+	if requested > 0 {
+		var allowed bool
+		if err := db.Pool.QueryRow(r.Context(),
+			`SELECT EXISTS(
+			   SELECT 1 FROM users u
+			   JOIN outlets o ON o.id=$2 AND o.is_active=TRUE
+			   WHERE u.id=$1 AND u.deleted_at IS NULL
+			     AND (u.outlet_id=o.id OR EXISTS(
+			       SELECT 1 FROM outlet_members om
+			       WHERE om.user_id=u.id AND om.outlet_id=o.id AND om.is_active=TRUE
+			     ))
+			 )`, c.UserID, requested).Scan(&allowed); err != nil || !allowed {
+			Err(w, http.StatusForbidden, "Akun Anda tidak ditugaskan ke outlet tersebut")
+			return 0, false
+		}
+		return requested, true
+	}
+	var bound *int64
+	if err := db.Pool.QueryRow(r.Context(),
+		`SELECT outlet_id FROM users WHERE id=$1 AND deleted_at IS NULL`, c.UserID).Scan(&bound); err == nil && bound != nil && *bound > 0 {
+		return *bound, true
+	}
+	var firstID int64
+	var count int
+	if err := db.Pool.QueryRow(r.Context(),
+		`SELECT COUNT(*), COALESCE(MIN(o.id),0)
+		 FROM outlet_members om JOIN outlets o ON o.id=om.outlet_id
+		 WHERE om.user_id=$1 AND om.is_active=TRUE AND o.is_active=TRUE`, c.UserID).Scan(&count, &firstID); err != nil || count == 0 {
+		Err(w, http.StatusForbidden, "Akun belum ditugaskan ke outlet aktif")
+		return 0, false
+	}
+	if count == 1 {
+		return firstID, true
+	}
+	Err(w, http.StatusBadRequest, "Pilih outlet aktif dengan parameter outlet_id")
+	return 0, false
 }
 
 // GET /api/v1/my/outlet — identitas outlet konteks pemanggil, SEMUA peran

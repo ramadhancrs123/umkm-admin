@@ -19,6 +19,7 @@ type GoProduct = {
   id: number;
   name: string;
   sku: string | null;
+  barcode: string | null;
   category: string;
   price: number;
   stock: number;
@@ -89,6 +90,7 @@ export default async function CashierPage() {
       id: String(p.id),
       name: p.name,
       sku: p.sku ?? "",
+      barcode: p.barcode ?? "",
       price: String(p.price),
       stock: p.stock,
       unit: p.unit || "pcs",

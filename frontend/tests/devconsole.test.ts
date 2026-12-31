@@ -120,3 +120,14 @@ describe("Gerbang Developer: navigasi shell", () => {
     expect(m).toContain('ow.Post("/opname"');
   });
 });
+
+
+describe("Konsol Developer: kegagalan API", () => {
+  it("menangani sesi habis dan gangguan backend tanpa runtime error", () => {
+    const page = bacaFE("app/dev/page.tsx");
+    expect(page).toContain('if (statsRes.status === 401) redirect("/login");');
+    expect(page).toContain("Ringkasan belum dapat dimuat");
+    expect(page).toContain("statsRes.status === 503");
+    expect(page).not.toContain("throw new Error(statsRes.message)");
+  });
+});

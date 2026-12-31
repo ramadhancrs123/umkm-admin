@@ -1,16 +1,12 @@
-// Test CADANGAN DATA + SALINAN DATABASE (run-7, frontend 1.4.0).
+// Test CADANGAN DATA + konfigurasi Supabase (frontend 1.4.0).
 //
-// Yang dikunci (pelajaran run-3: kontrak JSON lintas-stack harus
-// diuji dari KEDUA sisi):
-//  1. lib/backup.ts — tipe + helper murni (formatUkuran, labelNode,
-//     pesanSebab) memetakan kontrak handler backend 2.1.0 persis;
-//  2. server actions backup-actions.ts memanggil endpoint admin yang
-//     benar dengan metode yang benar (POST run / POST restore);
-//  3. bagian Pengaturan benar-benar memakai BackupForm + membaca
-//     status server-side;
-//  4. backend memasang fitur yang diklaim (Dockerfile runtime
-//     postgresql-client + compose db-salinan + dbkeep) — guard anti
-//     "diklaim tapi tidak ditulis" seperti pelajaran run-6.
+// Yang dikunci (kontrak lintas-stack diuji dari KEDUA sisi):
+//  1. lib/backup.ts — tipe + helper murni memetakan kontrak handler Go;
+//  2. server actions backup-actions.ts memanggil endpoint admin yang benar;
+//  3. halaman Pengaturan memasang BackupForm + membaca status server-side;
+//  4. Docker memakai backend Go dan Supabase sebagai database tunggal;
+//     tidak ada Postgres/replica lokal atau loop pemeliharaan yang
+//     diam-diam menambah beban Supabase Free Tier.
 //
 // Standar: Bahasa Indonesia, stdlib Node + vitest saja.
 
@@ -167,30 +163,28 @@ describe("guard anti klaim-kosong run-6 (fitur benar-benar terpasang)", () => {
       bacaRepo("backend/internal/backup/backup_test.go"),
     ).toContain("TestDumpMenolakTabelLegacyPrisma");
   });
-  it("compose memasang db-salinan + dbkeep + volume backups", () => {
+  it("compose memakai Supabase sebagai satu-satunya database", () => {
     const compose = bacaRepo("docker-compose.yml");
-    // v2.7.1: service db-salinan + dbkeep dipulihkan (hilang bersama
-    // payload v1.1.1 yang terdegradasi) — failover + re-clone salinan
-    // kini nyata terpasang lagi di stack.
-    expect(compose).toContain("db:");
-    expect(compose).toContain("db-salinan:");
-    expect(compose).toContain("dbkeep:");
     expect(compose).toContain("backend:");
     expect(compose).toContain("frontend:");
-
-    expect(compose).toContain("pgdata:");
-    expect(compose).toContain("pgdata-salinan:");
-    expect(compose).toContain("backups:");
-    // backend membaca node salinan + menulis berkas cadangan ke volume
-    // backups bersama dengan dbkeep.
-    expect(compose).toContain("DATABASE_REPLICA_URL");
-    expect(compose).toContain("backups:/app/backups");
-    expect(compose).toContain("./dbkeep/node.sh:/node.sh:ro");
-    const cfg = bacaRepo("backend/internal/config/config.go");
-    expect(cfg).toContain("DATABASE_REPLICA_URL");
     expect(compose).toContain("DATABASE_URL");
-    // appuser harus bisa menulis ke volume backups: Dockerfile runtime
-    // membuat foldernya lebih dulu (volume named menimpa owner root).
+    expect(compose).toContain('DB_AUTO_MIGRATE: "false"');
+    expect(compose).toContain('DATABASE_REPLICA_URL: ""');
+    expect(compose).toContain('DB_REFRESH_SECONDS: "0"');
+    expect(compose).toContain('BACKUP_INTERVAL_SECONDS: "0"');
+    expect(compose).toContain("backups:/app/backups");
+
+    // Jangan membuat database lokal/replica kedua atau worker dbkeep:
+    // semuanya tidak diperlukan karena Supabase adalah sumber data tunggal.
+    expect(compose).not.toMatch(/^  db:/m);
+    expect(compose).not.toMatch(/^  db-salinan:/m);
+    expect(compose).not.toMatch(/^  dbkeep:/m);
+    expect(compose).not.toContain("pgdata:");
+    expect(compose).not.toContain("pgdata-salinan:");
+
+    const cfg = bacaRepo("backend/internal/config/config.go");
+    expect(cfg).toContain("DB_AUTO_MIGRATE");
+    // appuser tetap dapat menulis backup manual ke volume lokal.
     const dockerfile = bacaRepo("backend/Dockerfile");
     expect(dockerfile).toContain("/app/backups");
   });

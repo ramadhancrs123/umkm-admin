@@ -6,7 +6,7 @@ import { History, PlayCircle, Square } from "lucide-react";
 // TAB 3 UMKM2Shell: TERMINAL perintah whitelist.
 // POST /shell/cmd · GET /shell/cmd (sejarah) · interupsi POST
 // /shell/cmd/interupsi · daftar GET /shell/cmd/daftar.
-const API = process.env.API_URL ?? "http://localhost:8080";
+const API = "/api/go";
 
 type Hasil = {
   id: number;
@@ -18,7 +18,7 @@ type Hasil = {
   sebab_gagal?: string;
 };
 
-export function TabTerminal({ goToken }: { goToken: string }) {
+export function TabTerminal() {
   const [perintah, setPerintah] = useState("");
   const [jalan, setJalan] = useState(false);
   const [sejarah, setSejarah] = useState<Hasil[]>([]);
@@ -30,8 +30,7 @@ export function TabTerminal({ goToken }: { goToken: string }) {
   } | null>(null);
 
   const muatSejarah = useCallback(async () => {
-    const res = await fetch(`${API}/api/v1/shell/cmd`, {
-      headers: { Authorization: `Bearer ${goToken}` },
+    const res = await fetch(`${API}/shell/cmd`, {
     });
     const json = (await res.json()) as {
       success: boolean;
@@ -41,23 +40,22 @@ export function TabTerminal({ goToken }: { goToken: string }) {
       setSejarah(json.data.sejarah);
       setJalan(json.data.sedang_jalan);
     }
-  }, [goToken]);
+  }, []);
 
   useEffect(() => {
     void muatSejarah();
     // v1.7.0: whitelist + ketersediaan dinamis (netstat dsb.
     // disembunyikan bila binari tidak ada di PATH kontainer).
     void (async () => {
-      const res = await fetch(`${API}/api/v1/shell/cmd/tersedia`, {
-        headers: { Authorization: `Bearer ${goToken}` },
-      });
+      const res = await fetch(`${API}/shell/cmd/tersedia`, {
+        });
       const json = (await res.json()) as {
         success: boolean;
         data?: { perintah: Record<string, string> };
       };
       if (json.success && json.data) setPutih(json.data.perintah);
     })();
-  }, [muatSejarah, goToken]);
+  }, [muatSejarah]);
 
   // dry-run: umpan balik validasi SEBELUM tombol jalankan ditekan
   useEffect(() => {
@@ -67,10 +65,9 @@ export function TabTerminal({ goToken }: { goToken: string }) {
     }
     const t = setTimeout(() => {
       void (async () => {
-        const res = await fetch(`${API}/api/v1/shell/cmd/validasi`, {
+        const res = await fetch(`${API}/shell/cmd/validasi`, {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${goToken}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ perintah }),
@@ -83,16 +80,15 @@ export function TabTerminal({ goToken }: { goToken: string }) {
       })();
     }, 400);
     return () => clearTimeout(t);
-  }, [perintah, goToken]);
+  }, [perintah]);
 
   const jalankan = async () => {
     setPesan(null);
     setJalan(true);
     try {
-      const res = await fetch(`${API}/api/v1/shell/cmd`, {
+      const res = await fetch(`${API}/shell/cmd`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${goToken}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ perintah }),
@@ -110,9 +106,8 @@ export function TabTerminal({ goToken }: { goToken: string }) {
   };
 
   const interupsi = async () => {
-    await fetch(`${API}/api/v1/shell/cmd/interupsi`, {
+    await fetch(`${API}/shell/cmd/interupsi`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${goToken}` },
     });
     await muatSejarah();
   };

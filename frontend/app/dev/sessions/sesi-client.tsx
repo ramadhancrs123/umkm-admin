@@ -20,13 +20,7 @@ type Baris = {
   pendapatan: string;
 };
 
-export function SesiClient({
-  baris,
-  goToken,
-}: {
-  baris: Baris[];
-  goToken: string;
-}) {
+export function SesiClient({ baris }: { baris: Baris[] }) {
   const router = useRouter();
   const [sedang, setSedang] = useState<string | null>(null);
   const [pesan, setPesan] = useState<string | null>(null);
@@ -36,10 +30,9 @@ export function SesiClient({
     setPesan(null);
     try {
       const res = await fetch(
-        `${process.env.API_URL ?? "http://localhost:8080"}/api/v1/admin/sessions/${sid}`,
+        `/api/go/admin/sessions/${sid}`,
         {
           method: "DELETE",
-          headers: { Authorization: `Bearer ${goToken}` },
         },
       );
       const json = (await res.json()) as {

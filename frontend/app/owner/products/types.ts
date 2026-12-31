@@ -13,6 +13,7 @@ export type ProductRow = {
   id: string;
   name: string;
   sku: string;
+  barcode: string;
   categoryId: string | null;
   categoryName: string | null;
   priceRupiah: number;

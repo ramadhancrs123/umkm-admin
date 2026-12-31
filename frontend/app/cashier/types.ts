@@ -2,6 +2,7 @@ export type PosProduct = {
   id: string;
   name: string;
   sku: string;
+  barcode: string;
   price: string;
   stock: number;
   unit: string;

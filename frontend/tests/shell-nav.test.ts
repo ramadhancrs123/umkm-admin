@@ -15,10 +15,11 @@ import {
 } from "@/lib/shell-nav";
 
 describe("navSectionsForRole, menu sidebar per peran", () => {
-  it("OWNER punya dua bagian: Menu Utama dan Pengelolaan", () => {
+  it("OWNER punya area utama, manufaktur, dan pengelolaan", () => {
     const bagian = navSectionsForRole("OWNER");
     expect(bagian.map((b) => b.title)).toEqual([
       "Menu Utama",
+      "Manufaktur",
       "Pengelolaan",
     ]);
   });
@@ -32,9 +33,16 @@ describe("navSectionsForRole, menu sidebar per peran", () => {
         "/owner",
         "/owner/analitik",
         "/owner/assistant",
+        "/owner/experiments",
+        "/owner/manufacturing-stock",
+        "/owner/materials",
+        "/owner/packaging",
         "/owner/products",
+        "/owner/production",
+        "/owner/recipes",
         "/owner/settings",
         "/owner/stock",
+        "/owner/transfers",
         "/owner/transactions",
         "/owner/verify",
       ].sort());
@@ -130,6 +138,7 @@ describe("sectionTitleFor, remah roti topbar", () => {
   it("setiap area memperkenalkan bagiannya", () => {
     expect(sectionTitleFor("/owner", "OWNER")).toBe("Menu Utama");
     expect(sectionTitleFor("/owner/assistant", "OWNER")).toBe("Pengelolaan");
+    expect(sectionTitleFor("/owner/recipes", "OWNER")).toBe("Manufaktur");
     expect(sectionTitleFor("/dev/users", "DEVELOPER")).toBe(
       "Konsol Developer");
   });

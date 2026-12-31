@@ -1,6 +1,13 @@
 package schema
 
-import "strings"
+import (
+	_ "embed"
+	"regexp"
+	"strings"
+)
+
+//go:embed manufacturing_v2.sql
+var ManufacturingV2SQL string
 
 // SATU sumber kebenaran DDL (backend 2.1.1): daftar pernyataan migrasi
 // yang (1) dijalankan db.Connect() saat boot, dan (2) di-emit ulang di
@@ -342,8 +349,9 @@ var Pernyataan = []string{
         ADD COLUMN IF NOT EXISTS picture_url TEXT NOT NULL DEFAULT ''`,
 }
 
-// TabelSet: nama seluruh tabel APLIKASI yang dibuat Pernyataan di atas
-// (termasuk tabel era-lama yang di-CREATE untuk kompatibilitas replay).
+// TabelSet: nama seluruh tabel APLIKASI yang dibuat Pernyataan dan
+// ManufacturingV2SQL. Keduanya direplay saat restore; keduanya harus
+// ikut dibackup agar data manufaktur dan relasi tenant tidak hilang.
 // Dipakai paket backup sebagai FILTER: hanya tabel aplikasi yang boleh
 // masuk berkas cadangan — database warung pemilik nyatanya masih
 // memuat tabel sisa alat lain (contoh nyata dari mesin produksi:
@@ -351,13 +359,21 @@ var Pernyataan = []string{
 // di Pernyataan; menulis INSERT-nya tanpa CREATE membuat pemulihan ke
 // node baru gagal 42P01. Sequence selaras (nama + _id_seq milik
 // BIGSERIAL + receipt_seq mandiri) dihitung dari tabel yang sama.
-// Satu sumber kebenaran: daftar ini SELALU diturunkan dari teks
-// Pernyataan, bukan ditulis tangan terpisah.
+// Satu sumber kebenaran: daftar ini SELALU diturunkan dari kedua teks DDL,
+// bukan ditulis tangan terpisah. ManufacturingV2SQL memakai schema-qualified
+// names sehingga prefix public. dihapus agar cocok dengan katalog pgx.
+var tabelManufakturDDL = regexp.MustCompile(`(?im)^\s*CREATE TABLE IF NOT EXISTS\s+(?:public\.)?([a-z_][a-z0-9_]*)`)
+
 func TabelSet() map[string]bool {
 	set := map[string]bool{}
 	for _, stmt := range Pernyataan {
 		if nama, ok := namaTabelDariDDL(stmt); ok {
-			set[nama] = true
+			set[strings.TrimPrefix(nama, "public.")] = true
+		}
+	}
+	for _, match := range tabelManufakturDDL.FindAllStringSubmatch(ManufacturingV2SQL, -1) {
+		if len(match) == 2 {
+			set[strings.TrimPrefix(match[1], "public.")] = true
 		}
 	}
 	return set
@@ -381,6 +397,181 @@ func namaTabelDariDDL(stmt string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// Skema produksi manufaktur (v3.0.0). DDL idempotent untuk migrator Go dan backup.
+func init() {
+	Pernyataan = append(Pernyataan, []string{
+		`ALTER TABLE products ADD COLUMN IF NOT EXISTS barcode TEXT`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_products_outlet_barcode ON products(outlet_id, barcode) WHERE barcode IS NOT NULL AND btrim(barcode) <> ''`,
+		`ALTER TABLE transaction_items ADD COLUMN IF NOT EXISTS unit_cost_snapshot BIGINT`,
+		`CREATE TABLE IF NOT EXISTS raw_materials (
+			id BIGSERIAL PRIMARY KEY,
+			outlet_id BIGINT NOT NULL REFERENCES outlets(id),
+			code TEXT NOT NULL,
+			name TEXT NOT NULL,
+			category TEXT NOT NULL DEFAULT 'Bahan baku',
+			unit TEXT NOT NULL,
+			stock_qty NUMERIC(14,3) NOT NULL DEFAULT 0 CHECK (stock_qty >= 0),
+			min_stock_qty NUMERIC(14,3) NOT NULL DEFAULT 0 CHECK (min_stock_qty >= 0),
+			average_unit_cost BIGINT NOT NULL DEFAULT 0 CHECK (average_unit_cost >= 0),
+			is_active BOOLEAN NOT NULL DEFAULT TRUE,
+			created_by BIGINT REFERENCES users(id),
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			UNIQUE(outlet_id, code),
+			CHECK (length(btrim(name)) > 0),
+			CHECK (length(btrim(unit)) > 0)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_raw_materials_outlet_active ON raw_materials(outlet_id, is_active, name)`,
+		`CREATE TABLE IF NOT EXISTS material_stock_movements (
+			id BIGSERIAL PRIMARY KEY,
+			outlet_id BIGINT NOT NULL REFERENCES outlets(id),
+			material_id BIGINT NOT NULL REFERENCES raw_materials(id),
+			movement_type TEXT NOT NULL CHECK (movement_type IN ('RECEIVE','CONSUME','ADJUST')),
+			quantity NUMERIC(14,3) NOT NULL CHECK (quantity > 0),
+			unit_cost BIGINT CHECK (unit_cost >= 0),
+			total_cost BIGINT CHECK (total_cost >= 0),
+			source_type TEXT NOT NULL DEFAULT 'MANUAL',
+			source_id BIGINT,
+			supplier_name TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT '',
+			user_id BIGINT NOT NULL REFERENCES users(id),
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_material_movements_outlet_time ON material_stock_movements(outlet_id, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_material_movements_material_time ON material_stock_movements(material_id, created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS production_experiments (
+			id BIGSERIAL PRIMARY KEY, outlet_id BIGINT NOT NULL REFERENCES outlets(id),
+			code TEXT NOT NULL, objective TEXT NOT NULL, hypothesis TEXT NOT NULL DEFAULT '',
+			formula_note TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'PLANNED' CHECK (status IN ('PLANNED','TESTING','EVALUATED','APPROVED','REJECTED','ARCHIVED')),
+			conclusion TEXT NOT NULL DEFAULT '', decision TEXT NOT NULL DEFAULT '',
+			experiment_date DATE NOT NULL DEFAULT CURRENT_DATE,
+			created_by BIGINT REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(outlet_id, code),
+			CHECK (length(btrim(objective)) > 0)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_production_experiments_outlet_date ON production_experiments(outlet_id, experiment_date DESC)`,
+		`CREATE TABLE IF NOT EXISTS production_recipes (
+			id BIGSERIAL PRIMARY KEY, outlet_id BIGINT NOT NULL REFERENCES outlets(id),
+			product_id BIGINT NOT NULL REFERENCES products(id), name TEXT NOT NULL,
+			version INTEGER NOT NULL CHECK (version > 0), basis_output_qty INTEGER NOT NULL CHECK (basis_output_qty > 0),
+			instructions TEXT NOT NULL DEFAULT '', experiment_id BIGINT REFERENCES production_experiments(id),
+			is_active BOOLEAN NOT NULL DEFAULT TRUE, created_by BIGINT REFERENCES users(id),
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(outlet_id, product_id, version),
+			CHECK (length(btrim(name)) > 0)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_production_recipes_outlet_active ON production_recipes(outlet_id, is_active, product_id)`,
+		`CREATE TABLE IF NOT EXISTS production_recipe_items (
+			id BIGSERIAL PRIMARY KEY, outlet_id BIGINT NOT NULL REFERENCES outlets(id),
+			recipe_id BIGINT NOT NULL REFERENCES production_recipes(id) ON DELETE CASCADE,
+			material_id BIGINT NOT NULL REFERENCES raw_materials(id),
+			quantity NUMERIC(14,3) NOT NULL CHECK (quantity > 0), unit TEXT NOT NULL,
+			note TEXT NOT NULL DEFAULT '', UNIQUE(recipe_id, material_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_production_recipe_items_recipe ON production_recipe_items(recipe_id)`,
+		`CREATE TABLE IF NOT EXISTS production_batches (
+			id BIGSERIAL PRIMARY KEY, outlet_id BIGINT NOT NULL REFERENCES outlets(id),
+			batch_code TEXT NOT NULL, recipe_id BIGINT NOT NULL REFERENCES production_recipes(id),
+			product_id BIGINT NOT NULL REFERENCES products(id), experiment_id BIGINT REFERENCES production_experiments(id),
+			planned_output_qty INTEGER NOT NULL CHECK (planned_output_qty > 0),
+			good_output_qty INTEGER NOT NULL DEFAULT 0 CHECK (good_output_qty >= 0),
+			rejected_output_qty INTEGER NOT NULL DEFAULT 0 CHECK (rejected_output_qty >= 0),
+			status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT','IN_PROGRESS','READY_FOR_QC','QUALITY_HOLD','RELEASED','REJECTED','CANCELLED')),
+			started_at TIMESTAMPTZ, completed_at TIMESTAMPTZ, released_at TIMESTAMPTZ,
+			material_cost BIGINT NOT NULL DEFAULT 0 CHECK (material_cost >= 0),
+			conversion_cost BIGINT NOT NULL DEFAULT 0 CHECK (conversion_cost >= 0),
+			total_cost BIGINT NOT NULL DEFAULT 0 CHECK (total_cost >= 0),
+			unit_cost BIGINT NOT NULL DEFAULT 0 CHECK (unit_cost >= 0), notes TEXT NOT NULL DEFAULT '',
+			created_by BIGINT REFERENCES users(id), released_by BIGINT REFERENCES users(id),
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			UNIQUE(outlet_id, batch_code)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_production_batches_outlet_date ON production_batches(outlet_id, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_production_batches_outlet_status ON production_batches(outlet_id, status)`,
+		`CREATE TABLE IF NOT EXISTS production_batch_materials (
+			id BIGSERIAL PRIMARY KEY, outlet_id BIGINT NOT NULL REFERENCES outlets(id),
+			batch_id BIGINT NOT NULL REFERENCES production_batches(id) ON DELETE CASCADE,
+			material_id BIGINT NOT NULL REFERENCES raw_materials(id),
+			planned_qty NUMERIC(14,3) NOT NULL CHECK (planned_qty > 0),
+			actual_qty NUMERIC(14,3) CHECK (actual_qty > 0), unit TEXT NOT NULL,
+			unit_cost_snapshot BIGINT CHECK (unit_cost_snapshot >= 0),
+			total_cost_snapshot BIGINT CHECK (total_cost_snapshot >= 0), UNIQUE(batch_id, material_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS production_batch_costs (
+			id BIGSERIAL PRIMARY KEY, outlet_id BIGINT NOT NULL REFERENCES outlets(id),
+			batch_id BIGINT NOT NULL REFERENCES production_batches(id) ON DELETE CASCADE,
+			category TEXT NOT NULL CHECK (category IN ('LABOUR','ENERGY','FRYING_OIL','PACKAGING','OTHER')),
+			description TEXT NOT NULL, amount BIGINT NOT NULL CHECK (amount > 0),
+			created_by BIGINT REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			CHECK (length(btrim(description)) > 0)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_production_batch_costs_batch ON production_batch_costs(batch_id)`,
+		`CREATE TABLE IF NOT EXISTS production_batch_checks (
+			id BIGSERIAL PRIMARY KEY, outlet_id BIGINT NOT NULL REFERENCES outlets(id),
+			batch_id BIGINT NOT NULL REFERENCES production_batches(id) ON DELETE CASCADE,
+			check_code TEXT NOT NULL CHECK (check_code IN ('RAW_MATERIAL','FERMENTATION','SLICING','FRYING','COOLING','PACKAGING')),
+			observed TEXT NOT NULL, result TEXT NOT NULL CHECK (result IN ('PASS','WARN','FAIL')),
+			notes TEXT NOT NULL DEFAULT '', checked_by BIGINT REFERENCES users(id),
+			checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), CHECK (length(btrim(observed)) > 0)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_production_batch_checks_latest ON production_batch_checks(batch_id, check_code, checked_at DESC, id DESC)`,
+		`ALTER TABLE raw_materials ENABLE ROW LEVEL SECURITY`,
+		`ALTER TABLE material_stock_movements ENABLE ROW LEVEL SECURITY`,
+		`ALTER TABLE production_experiments ENABLE ROW LEVEL SECURITY`,
+		`ALTER TABLE production_recipes ENABLE ROW LEVEL SECURITY`,
+		`ALTER TABLE production_recipe_items ENABLE ROW LEVEL SECURITY`,
+		`ALTER TABLE production_batches ENABLE ROW LEVEL SECURITY`,
+		`ALTER TABLE production_batch_materials ENABLE ROW LEVEL SECURITY`,
+		`ALTER TABLE production_batch_costs ENABLE ROW LEVEL SECURITY`,
+		`ALTER TABLE production_batch_checks ENABLE ROW LEVEL SECURITY`,
+		`REVOKE ALL ON TABLE raw_materials, material_stock_movements, production_experiments, production_recipes, production_recipe_items, production_batches, production_batch_materials, production_batch_costs, production_batch_checks FROM anon, authenticated, service_role`,
+		`REVOKE ALL ON SEQUENCE raw_materials_id_seq, material_stock_movements_id_seq, production_experiments_id_seq, production_recipes_id_seq, production_recipe_items_id_seq, production_batches_id_seq, production_batch_materials_id_seq, production_batch_costs_id_seq, production_batch_checks_id_seq FROM anon, authenticated, service_role`,
+	}...)
+}
+
+// Metadata eksperimen dan parameter ukur khusus jalur tempe sagu.
+// Setiap hasil ukur disimpan sebagai observasi aktual, bukan target resep.
+func init() {
+	Pernyataan = append(Pernyataan, []string{
+		`ALTER TABLE production_experiments ADD COLUMN IF NOT EXISTS soybean_weight_basis TEXT NOT NULL DEFAULT 'DRY_SOYBEAN_INPUT'`,
+		`ALTER TABLE production_experiments ADD COLUMN IF NOT EXISTS starch_addition_stage TEXT NOT NULL DEFAULT 'AFTER_FERMENTATION'`,
+		`ALTER TABLE production_experiments ADD COLUMN IF NOT EXISTS source_reference TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS soybean_dry_weight_g NUMERIC(14,3)`,
+		`ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS soybean_cooked_drained_weight_g NUMERIC(14,3)`,
+		`ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS soybean_after_fermentation_weight_g NUMERIC(14,3)`,
+		`ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS sago_flour_weight_g NUMERIC(14,3)`,
+		`ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS tapioca_flour_weight_g NUMERIC(14,3)`,
+		`ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS starter_weight_g NUMERIC(14,3)`,
+		`ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS sliced_mix_weight_g NUMERIC(14,3)`,
+		`ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS fried_gross_weight_g NUMERIC(14,3)`,
+		`ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS saleable_weight_g NUMERIC(14,3)`,
+		`ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS rejected_weight_g NUMERIC(14,3)`,
+		`ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS crumb_weight_g NUMERIC(14,3)`,
+		`ALTER TABLE production_batches ADD COLUMN IF NOT EXISTS package_net_weight_g NUMERIC(14,3)`,
+		`CREATE TABLE IF NOT EXISTS production_experiment_measurements (
+			id BIGSERIAL PRIMARY KEY,
+			outlet_id BIGINT NOT NULL REFERENCES outlets(id),
+			experiment_id BIGINT NOT NULL REFERENCES production_experiments(id) ON DELETE CASCADE,
+			process_stage TEXT NOT NULL CHECK (process_stage IN (
+				'PREPARATION','SOAKING','BOILING','FERMENTATION','DRYING',
+				'SLICING','FRYING','COOLING','PACKAGING','FINAL'
+			)),
+			parameter TEXT NOT NULL,
+			measured_value NUMERIC(14,3) NOT NULL,
+			unit TEXT NOT NULL,
+			note TEXT NOT NULL DEFAULT '',
+			measured_by BIGINT REFERENCES users(id),
+			measured_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			CHECK (length(btrim(parameter)) > 0),
+			CHECK (length(btrim(unit)) > 0)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_production_experiment_measurements ON production_experiment_measurements(experiment_id, measured_at DESC, id DESC)`,
+		`ALTER TABLE production_experiment_measurements ENABLE ROW LEVEL SECURITY`,
+		`REVOKE ALL ON TABLE production_experiment_measurements FROM anon, authenticated, service_role`,
+		`REVOKE ALL ON SEQUENCE production_experiment_measurements_id_seq FROM anon, authenticated, service_role`,
+	}...)
 }
 
 // KolomDiharapkan: tabel aplikasi -> daftar kolom menurut teks
