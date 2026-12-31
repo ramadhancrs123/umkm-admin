@@ -1,0 +1,2 @@
+# Single root-owned activation helper. It validates one full SHA and GitHub asset digest.
+umkm-deploy ALL=(root) NOPASSWD: /usr/local/sbin/umkm-os-deploy *

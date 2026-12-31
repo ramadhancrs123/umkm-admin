@@ -1,46 +1,21 @@
 [Unit]
-Description=UMKM-OS Go Backend API
+Description=UMKM-OS Backend API (Docker Compose)
 Documentation=https://github.com/ramadhancrs123/umkm-admin
+Requires=docker.service
+After=docker.service network-online.target
 Wants=network-online.target
-After=network-online.target
-StartLimitIntervalSec=60
-StartLimitBurst=5
+StartLimitIntervalSec=120
+StartLimitBurst=3
 
 [Service]
-Type=simple
-User=umkm-os
-Group=umkm-os
-WorkingDirectory=/var/lib/umkm-os
-EnvironmentFile=/etc/umkm-os/backend.env
-Environment=TZ=Asia/Jakarta
-ExecStart=/opt/umkm-os/current/umkm-os-backend
-Restart=on-failure
-RestartSec=5s
-TimeoutStartSec=90s
-TimeoutStopSec=15s
-KillSignal=SIGTERM
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/umkm-os
+ExecStart=/usr/bin/docker compose --project-name umkm-os --project-directory /opt/umkm-os --env-file /etc/umkm-os/release.env -f /opt/umkm-os/current/compose.production.yml up --detach --remove-orphans --wait --wait-timeout 180
+ExecStop=-/usr/bin/docker compose --project-name umkm-os --project-directory /opt/umkm-os --env-file /etc/umkm-os/release.env -f /opt/umkm-os/current/compose.production.yml down --remove-orphans
+TimeoutStartSec=210s
+TimeoutStopSec=60s
 UMask=0027
-StateDirectory=umkm-os
-StateDirectoryMode=0750
-LogsDirectory=umkm-os
-LogsDirectoryMode=0750
-LimitNOFILE=32768
-NoNewPrivileges=true
-PrivateTmp=true
-PrivateDevices=true
-ProtectSystem=strict
-ProtectHome=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictSUIDSGID=true
-LockPersonality=true
-MemoryDenyWriteExecute=true
-RestrictRealtime=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-CapabilityBoundingSet=
-AmbientCapabilities=
-ReadWritePaths=/var/lib/umkm-os /var/log/umkm-os
 
 [Install]
 WantedBy=multi-user.target

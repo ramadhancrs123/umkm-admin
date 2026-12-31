@@ -1,152 +1,95 @@
-# UMKM-OS — GitHub Actions Build + VPS Pull Deployment
+# UMKM-OS — GitHub Actions + Docker Compose VPS Deployment
 
-## 1. Architecture
+## Runtime topology
+- Frontend: Vercel.
+- Backend: Go API in a Docker container on the Debian VPS.
+- Database: Supabase PostgreSQL Session Pooler. No production PostgreSQL container.
+- Reverse proxy: Nginx HTTPS to 127.0.0.1:8080 after the API domain is supplied.
+- The backend host port is loopback-only. Never expose 8080 or 5432 publicly.
 
-Production backend delivery uses a pull-based release model:
+## Delivery model
+1. A pull request runs Go vet and unit tests.
+2. GitHub Actions builds the immutable Linux AMD64 Docker image for the exact commit SHA.
+3. CI runs the production Compose stack with a disposable PostgreSQL container, verifies its health endpoint, container UID, security controls, port binding, restart and volume persistence.
+4. CI packages the Docker image archive, production Compose file, checksums and build metadata into a GitHub Release asset.
+5. A successful push to main publishes only when repository variable PRODUCTION_DEPLOY_ENABLED is exactly true.
+6. The VPS timer polls public GitHub Releases over HTTPS. A narrow root-owned helper validates the release checksum, archive files, image metadata and Compose file, loads the image, activates it with systemd and rolls back if health fails.
 
-```text
-Push to main
-  -> GitHub Actions
-       -> go vet ./...
-       -> go test ./... -count=1
-       -> build static Linux AMD64 binaries
-       -> package checksums + commit metadata
-       -> publish GitHub Release (only when PRODUCTION_DEPLOY_ENABLED=true)
-  -> Debian VPS systemd timer (every 5 minutes)
-       -> read latest public GitHub Release over HTTPS
-       -> validate release tag, asset URL and optional GitHub asset digest
-       -> download artifact
-       -> verify archive contents, binary checksums and embedded commit SHA
-       -> atomically switch /opt/umkm-os/current
-       -> restart systemd backend
-       -> GET http://127.0.0.1:8080/health
-       -> rollback symlink if health check fails
-```
+The VPS never builds application source. No inbound SSH deploy access is required. The repository is public; if it becomes private, the poller needs authenticated release and asset access.
 
-The VPS does not install Go and does not compile source code. It downloads the binaries already built and tested by GitHub Actions. No inbound SSH connection from GitHub is used. The timer makes an outbound HTTPS request to GitHub, so the deployment path does not require opening another VPS port.
+## Docker runtime policy
+The dedicated production Compose file is ops/docker-compose.production.yml. It contains only the backend and must not reuse the developer all-in-one Compose stack.
 
-The repository is currently public. Release assets are public as well, consistent with the source repository's visibility. If repository visibility changes to private, the VPS poller must be redesigned to authenticate for both release metadata and asset downloads; do not store a personal access token in the repository.
+The container:
+- Runs UID/GID 10001, never root.
+- Has a read-only root filesystem.
+- Has only logs, AI settings and manual backups on persistent named volumes.
+- Drops all Linux capabilities and enables no-new-privileges.
+- Uses a bounded tmpfs for temporary files.
+- Is limited to 768 MiB RAM, 0.85 CPU, 128 processes and bounded file descriptors.
+- Rotates json-file logs and handles SIGTERM gracefully.
+- Exposes port 8080 only on VPS loopback.
+- Uses /health as Docker healthcheck.
+- Connects to Supabase using a Session Pooler URL.
 
-## 2. GitHub workflow
+The VPS Docker Engine is 29.10.2 and Compose is 5.8.1. The poller does not receive Docker group membership.
 
-Workflow file: `.github/workflows/backend-ci-deploy.yml`
+## Permissions
+- umkm-deploy is a non-login poller account.
+- Only /opt/umkm-os/incoming is writable by umkm-deploy; /opt/umkm-os and release directories remain root-owned.
+- The poller can invoke only /usr/local/sbin/umkm-os-deploy through its restricted sudo rule.
+- The root helper accepts exactly a 40-character commit SHA plus GitHub SHA256 digest.
+- The helper checks archive member names, checksums, build metadata, image architecture, user and source revision label, then validates Compose before switching releases.
+- The systemd backend unit owns the Docker Compose lifecycle. The application process remains unprivileged inside the container.
+- Do not add SentinelX or umkm-deploy to the docker group.
 
-- Pull requests to `main`: validation and Linux AMD64 build only.
-- Push to `main`: validation and build; release publication is a separate gated job.
-- Manual workflow dispatch: validation/build only; it does not publish a production release.
-- Go version is taken from `backend/go.mod`.
-- Actions are pinned to commit SHAs.
-- The release tag is `umkm-os-<40-character-commit-sha>`.
-- Release asset name: `umkm-os-release.tar.gz`.
+## Required production environment
+Create /etc/umkm-os/backend.env on the VPS, root-owned and mode 0600. Never commit it.
 
-The repository variable `PRODUCTION_DEPLOY_ENABLED` is an explicit publication gate. It is currently `false`. Keep it false while database configuration, domain, and first production health check are incomplete.
+Required:
+- DATABASE_URL: exact Supabase Session Pooler connection string copied from Dashboard → Connect; port 5432, sslmode=require, pool_max_conns=3. Do not guess the host or username.
+- JWT_SECRET: unique, high-entropy backend signing secret.
+- INTERNAL_API_KEY: unique shared key; the Vercel server-side environment must use the same value.
+- CLIENT_URL: exact production frontend HTTPS origin.
+- DB_AUTO_MIGRATE=false and DB_AUTO_SEED=false.
 
-To enable release publication later:
+Initial operational values:
+- PORT=8080
+- TZ=Asia/Jakarta
+- DATABASE_REPLICA_URL empty
+- DB_REFRESH_SECONDS=0
+- BACKUP_INTERVAL_SECONDS=0
+- OSCAR_DEV_PROACTIVE=0
+- LOG_DIR=/app/logs
+- BACKUP_DIR=/app/backups
+- AI_DATA_DIR=/app/aidata
+- LLM_ENABLED=false until provider and key are chosen
 
-1. Open repository Settings → Secrets and variables → Actions → Variables.
-2. Set `PRODUCTION_DEPLOY_ENABLED` to `true`.
-3. A successful push to `main` that touches the configured backend/infra paths will publish a release after CI passes.
+Migrations remain an explicit Supabase CLI operation. Never migrate, seed, reset or execute destructive SQL in the Docker deploy workflow. Bootstrap the owner/outlet only once with the application version that has explicit seed controls.
 
-Do not enable this variable before the VPS environment and production endpoint have been validated.
+## Two independent release gates
+GitHub publication gate: repository variable PRODUCTION_DEPLOY_ENABLED must be true.
+VPS activation gate: both /etc/umkm-os/backend.env and /etc/umkm-os/DEPLOY_ENABLED must exist.
 
-## 3. VPS components
+Both remain closed until the backend code honors DB_AUTO_MIGRATE=false and DB_AUTO_SEED=false, the schema and bootstrap are reviewed, Supabase connectivity is verified, Vercel secrets are aligned and API domain/HTTPS is configured.
 
-The VPS has these production components prepared:
+## Pre-production checklist
+1. Merge the reviewed application source implementing explicit migration and seed guards. Merely setting unknown environment variables is not a control.
+2. Review and apply Supabase migrations with Supabase CLI against the confirmed project and region.
+3. Plan and execute one-time owner/outlet bootstrap; confirm seed is false afterwards.
+4. Install DATABASE_URL, JWT_SECRET, INTERNAL_API_KEY and CLIENT_URL securely on the VPS.
+5. Set matching server-side Vercel variables; do not expose backend secrets through NEXT_PUBLIC variables.
+6. Select API domain, point DNS to VPS and configure Nginx HTTPS proxy to 127.0.0.1:8080.
+7. Verify the VPS can connect with TLS to the Supabase Session Pooler.
+8. Create /etc/umkm-os/DEPLOY_ENABLED only after all checks. Only then enable PRODUCTION_DEPLOY_ENABLED.
+9. Verify Docker health, API health, container UID, loopback binding, named-volume persistence, reboot recovery and rollback.
 
-| Component | Purpose |
-|---|---|
-| `umkm-os` user | Runs the Go API as a non-root service account |
-| `umkm-deploy` user | Runs the release poller and activation script; login shell is disabled |
-| `umkm-os-backend.service` | Persistent Go API process |
-| `umkm-os-release-check.service` | One-shot GitHub release poller |
-| `umkm-os-release-check.timer` | Starts the poller every five minutes |
-| `/usr/local/sbin/umkm-os-deploy` | Verifies and activates a release, checks health, and rolls back on failure |
-| `/usr/local/sbin/umkm-os-check-release` | Reads GitHub Releases and downloads a newer backend build |
-
-Important directories:
-
-- `/opt/umkm-os/incoming`: temporary release downloads.
-- `/opt/umkm-os/releases/<commit-sha>`: immutable-by-convention release directories.
-- `/opt/umkm-os/current`: atomic symlink to the active release.
-- `/var/lib/umkm-os`: persistent application state, AI configuration, and backup files.
-- `/var/log/umkm-os`: application logs.
-- `/etc/umkm-os/backend.env`: root-owned production environment file.
-- `/etc/umkm-os/DEPLOY_ENABLED`: empty marker file authorizing the VPS poller.
-
-The deployment helper can only run these privileged systemd commands as `umkm-deploy`: restart/stop/enable `umkm-os-backend.service`. It has no general-purpose sudo rule.
-
-## 4. Two independent production gates
-
-The server does not deploy merely because the timer is enabled.
-
-**Gate A — GitHub publication:** repository variable `PRODUCTION_DEPLOY_ENABLED=true`.
-
-**Gate B — VPS activation:** both files must exist:
-
-- `/etc/umkm-os/backend.env`
-- `/etc/umkm-os/DEPLOY_ENABLED`
-
-The timer is enabled, but the marker and environment file are intentionally absent until production configuration is reviewed. While either file is absent, the poller exits before calling GitHub. The backend systemd unit is loaded but disabled and inactive; it becomes enabled for boot only after the first successful health check.
-
-## 5. Backend environment
-
-Create `/etc/umkm-os/backend.env` directly on the VPS. Do not commit it or paste secret values into GitHub source files.
-
-Required values:
-
-| Variable | Production rule |
-|---|---|
-| `PORT` | `8080`; not exposed directly to the Internet |
-| `DATABASE_URL` | Supabase **Session Pooler**, port `5432`, `sslmode=require`, `pool_max_conns=3`; use the exact host and username from Supabase Dashboard |
-| `DB_AUTO_MIGRATE` | `false`; schema changes remain an explicit Supabase CLI operation |
-| `DB_AUTO_SEED` | `false`; do not run bootstrap seed on each production restart |
-| `JWT_SECRET` | Unique, strong random signing secret |
-| `INTERNAL_API_KEY` | Unique shared secret; coordinate with the Vercel server-side environment |
-| `CLIENT_URL` | Exact HTTPS origin of the production frontend |
-| `DATABASE_REPLICA_URL` | Empty until an approved replica design exists |
-| `DB_REFRESH_SECONDS` | `0` until a persistent refresh strategy is configured |
-| `BACKUP_INTERVAL_SECONDS` | `0` until retention and off-host backup policy are configured |
-| `OSCAR_DEV_PROACTIVE` | `0` for initial production deployment |
-| `LOG_DIR` | `/var/log/umkm-os` |
-| `BACKUP_DIR` | `/var/lib/umkm-os/backups` |
-| `AI_DATA_DIR` | `/var/lib/umkm-os/aidata` |
-| `TZ` | `Asia/Jakarta` |
-
-Optional LLM settings should only be added when the provider, model and key are confirmed.
-
-The VPS backend is a persistent runtime. Do not use the Supabase Transaction Pooler settings intended for serverless functions. Do not enable automatic migrations or seed operations from the deployment workflow.
-
-## 6. Enable production only after validation
-
-Before creating the marker or enabling GitHub release publication, verify:
-
-1. The Supabase Session Pooler URL works from the VPS.
-2. `JWT_SECRET`, `INTERNAL_API_KEY`, and the matching frontend environment are installed securely.
-3. The canonical frontend origin is known and written to `CLIENT_URL`.
-4. A public API domain is configured in Nginx with HTTPS and forwards to `127.0.0.1:8080`. Port 8080 must remain private; the existing firewall allows 22, 80 and 443 only.
-5. The production schema has been applied and reviewed separately through Supabase CLI.
-6. The initial deployment passes `GET /health`.
-
-After those checks, create the empty marker with owner `root`, group `umkm-deploy`, mode `0640`, then set the GitHub repository variable to `true`. The already-enabled timer will begin polling on its next interval.
-
-Useful diagnostics:
-
-```bash
-systemctl status umkm-os-release-check.timer
-systemctl status umkm-os-backend.service
-journalctl -u umkm-os-release-check.service -n 100 --no-pager
-journalctl -u umkm-os-backend.service -n 100 --no-pager
-readlink -f /opt/umkm-os/current
-curl -fsS http://127.0.0.1:8080/health
-```
-
-## 7. Operational safety
-
-- The poller only accepts releases with the exact `umkm-os-<sha>` tag pattern and the expected release asset.
-- The activation script restricts archive entries to the two binaries and metadata/checksum files.
-- The release helper verifies SHA256 checksums and confirms the embedded commit SHA.
-- The release symlink is switched atomically.
-- A failed restart/health check restores the prior release symlink; the first deployment is stopped and the marker can be removed to halt future attempts.
-- Five recent release directories are retained.
-- The deployment workflow never runs Supabase migrations, seeds, destructive SQL or schema reset commands.
-- If the backend API domain or database credentials change, update the environment file deliberately and revalidate health before allowing future releases.
+## Diagnostics
+- systemctl status umkm-os-release-check.timer
+- systemctl status umkm-os-backend.service
+- journalctl -u umkm-os-release-check.service -n 100 --no-pager
+- journalctl -u umkm-os-backend.service -n 100 --no-pager
+- docker compose --project-name umkm-os --env-file /etc/umkm-os/release.env -f /opt/umkm-os/current/compose.production.yml ps
+- docker compose --project-name umkm-os --env-file /etc/umkm-os/release.env -f /opt/umkm-os/current/compose.production.yml logs --tail=100 backend
+- curl -fsS http://127.0.0.1:8080/health
+- readlink -f /opt/umkm-os/current
