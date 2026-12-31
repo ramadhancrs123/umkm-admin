@@ -93,3 +93,12 @@ Both remain closed until the backend code honors DB_AUTO_MIGRATE=false and DB_AU
 - docker compose --project-name umkm-os --env-file /etc/umkm-os/release.env -f /opt/umkm-os/current/compose.production.yml logs --tail=100 backend
 - curl -fsS http://127.0.0.1:8080/health
 - readlink -f /opt/umkm-os/current
+
+
+## Migration and seed guards
+
+The Go backend reads DB_AUTO_MIGRATE and DB_AUTO_SEED. Both default to false in application code. The production Compose file also defaults both to false and sets the values in the container environment, overriding any values accidentally present in backend.env.
+
+The local all-in-one development Compose file opts into both flags by default because it uses an isolated local PostgreSQL database. The root and backend environment examples identify these as development-only settings.
+
+CI verifies both modes against disposable PostgreSQL: it first applies the application schema with DB_AUTO_MIGRATE=true and DB_AUTO_SEED=false, then force-recreates the backend with both flags false and verifies the final container environment before health, restart, and volume-persistence checks. Neither GitHub CI nor VPS deployment runs migration or seed against the real Supabase project.
