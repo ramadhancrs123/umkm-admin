@@ -1,0 +1,21 @@
+[Unit]
+Description=UMKM-OS Backend API (Docker Compose)
+Documentation=https://github.com/ramadhancrs123/umkm-admin
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/umkm-os
+ExecStart=/usr/bin/docker compose --project-name umkm-os --project-directory /opt/umkm-os --env-file /etc/umkm-os/release.env -f /opt/umkm-os/current/compose.production.yml up --detach --remove-orphans --wait --wait-timeout 180
+ExecStop=-/usr/bin/docker compose --project-name umkm-os --project-directory /opt/umkm-os --env-file /etc/umkm-os/release.env -f /opt/umkm-os/current/compose.production.yml down --remove-orphans
+TimeoutStartSec=210s
+TimeoutStopSec=60s
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

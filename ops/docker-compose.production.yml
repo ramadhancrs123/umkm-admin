@@ -1,0 +1,80 @@
+name: umkm-os
+services:
+  backend:
+    image: umkm-os-backend:${UMKM_OS_IMAGE_TAG:?UMKM_OS_IMAGE_TAG is required}
+    pull_policy: never
+    container_name: umkm-os-backend
+    platform: linux/amd64
+    init: true
+    user: "10001:10001"
+    env_file:
+      - ${UMKM_OS_BACKEND_ENV_FILE:-/etc/umkm-os/backend.env}
+    environment:
+      PORT: "8080"
+      TZ: Asia/Jakarta
+      LOG_DIR: /app/logs
+      AI_DATA_DIR: /app/aidata
+      BACKUP_DIR: /app/backups
+      DB_AUTO_MIGRATE: "${DB_AUTO_MIGRATE:-false}"
+      DB_AUTO_SEED: "${DB_AUTO_SEED:-false}"
+      DATABASE_REPLICA_URL: ""
+      DB_REFRESH_SECONDS: "0"
+      BACKUP_INTERVAL_SECONDS: "0"
+      OSCAR_DEV_PROACTIVE: "0"
+      GOMAXPROCS: "1"
+      GOMEMLIMIT: 640MiB
+    ports:
+      - "127.0.0.1:${UMKM_OS_HTTP_PORT:-8080}:8080"
+    volumes:
+      - backend_logs:/app/logs
+      - backend_aidata:/app/aidata
+      - backend_backups:/app/backups
+    networks:
+      - backend
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 768m
+    cpus: "0.85"
+    ulimits:
+      nofile:
+        soft: 16384
+        hard: 32768
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - --fail
+        - --silent
+        - --show-error
+        - http://127.0.0.1:8080/health
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 3s
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  backend_logs:
+    name: umkm-os-backend-logs
+  backend_aidata:
+    name: umkm-os-backend-aidata
+  backend_backups:
+    name: umkm-os-backend-backups
+
+networks:
+  backend:
+    name: umkm-os-backend-net
+    external: true

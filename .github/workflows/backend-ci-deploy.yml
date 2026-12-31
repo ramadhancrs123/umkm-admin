@@ -1,0 +1,231 @@
+name: Backend CI and Docker VPS Release
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-ci-deploy.yml"
+      - "ops/**"
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-ci-deploy.yml"
+      - "ops/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-docker-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate-build-test:
+    name: Go tests, Docker build, Compose runtime smoke test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Validate deployment scripts, sudoers and systemd units
+        run: |
+          set -euo pipefail
+          bash -n ops/deploy/umkm-os-deploy.sh ops/deploy/umkm-os-check-release.sh
+          sudo visudo -cf ops/sudoers/umkm-deploy
+          sudo install -D -m 0755 /usr/bin/true /usr/local/sbin/umkm-os-check-release
+          systemd-analyze verify ops/systemd/umkm-os-backend.service ops/systemd/umkm-os-release-check.service ops/systemd/umkm-os-release-check.timer
+          sudo rm -f /usr/local/sbin/umkm-os-check-release
+      - name: Go vet
+        working-directory: backend
+        run: go vet ./...
+      - name: Unit tests
+        working-directory: backend
+        run: go test ./... -count=1
+      - name: Build immutable Linux AMD64 image
+        env:
+          IMAGE_TAG: umkm-os-backend:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker build --pull --platform linux/amd64 \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$IMAGE_TAG" backend
+          INSPECT="$(docker image inspect "$IMAGE_TAG" \
+            --format '{{.Os}}|{{.Architecture}}|{{.Config.User}}|{{index .Config.Labels "org.opencontainers.image.revision"}}')"
+          test "$INSPECT" = "linux|amd64|10001:10001|$GITHUB_SHA"
+
+      - name: Verify production Compose with disposable PostgreSQL
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          WORKDIR="$RUNNER_TEMP/umkm-os-compose-smoke"
+          mkdir -p "$WORKDIR"
+          cat > "$WORKDIR/backend.env" <<'ENV'
+          DATABASE_URL=postgres://umkm:ci-only-password@umkm-os-ci-db:5432/umkm?sslmode=disable&pool_max_conns=3
+          JWT_SECRET=ci-only-jwt-secret-never-used-in-production-0123456789abcdef
+          INTERNAL_API_KEY=ci-only-internal-key-never-used-in-production
+          CLIENT_URL=http://localhost:3000
+          LLM_ENABLED=false
+          DB_AUTO_MIGRATE=false
+          DB_AUTO_SEED=false
+          DATABASE_REPLICA_URL=
+          DB_REFRESH_SECONDS=0
+          BACKUP_INTERVAL_SECONDS=0
+          OSCAR_DEV_PROACTIVE=0
+          TZ=Asia/Jakarta
+          ENV
+          chmod 600 "$WORKDIR/backend.env"
+          printf 'UMKM_OS_IMAGE_TAG=%s\nUMKM_OS_HTTP_PORT=18080\nDB_AUTO_MIGRATE=true\nDB_AUTO_SEED=false\n' "$IMAGE_TAG" > "$WORKDIR/release.env"
+          export UMKM_OS_BACKEND_ENV_FILE="$WORKDIR/backend.env"
+          docker network create umkm-os-backend-net
+
+          cleanup() {
+            result=$?
+            if [[ "$result" -ne 0 ]]; then
+              docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
+                -f ops/docker-compose.production.yml logs --no-color --tail=100 backend || true
+            fi
+            docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
+              -f ops/docker-compose.production.yml down --volumes --remove-orphans || true
+            docker rm -f umkm-os-ci-db >/dev/null 2>&1 || true
+            docker network rm umkm-os-backend-net >/dev/null 2>&1 || true
+            exit "$result"
+          }
+          trap cleanup EXIT
+
+          docker run --detach --name umkm-os-ci-db \
+            --network umkm-os-backend-net --network-alias umkm-os-ci-db \
+            --env POSTGRES_USER=umkm --env POSTGRES_PASSWORD=ci-only-password \
+            --env POSTGRES_DB=umkm postgres:18-alpine >/dev/null
+          db_ready=false
+          for attempt in $(seq 1 60); do
+            if docker exec umkm-os-ci-db pg_isready -U umkm -d umkm >/dev/null 2>&1; then
+              db_ready=true
+              break
+            fi
+            sleep 2
+          done
+          test "$db_ready" = true
+
+          docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
+            -f ops/docker-compose.production.yml config --quiet
+          docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
+            -f ops/docker-compose.production.yml up --detach --wait --wait-timeout 180
+
+          # Bootstrap only the disposable CI schema, then validate the production startup flags.
+          printf 'UMKM_OS_IMAGE_TAG=%s\nUMKM_OS_HTTP_PORT=18080\nDB_AUTO_MIGRATE=false\nDB_AUTO_SEED=false\n' "$IMAGE_TAG" > "$WORKDIR/release.env"
+          docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
+            -f ops/docker-compose.production.yml up --detach --force-recreate --wait --wait-timeout 180
+
+          API_CONTAINER="$(docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
+            -f ops/docker-compose.production.yml ps -q backend)"
+          test -n "$API_CONTAINER"
+          docker inspect "$API_CONTAINER" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -qx 'DB_AUTO_MIGRATE=false'
+          docker inspect "$API_CONTAINER" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -qx 'DB_AUTO_SEED=false'
+          test "$(docker exec "$API_CONTAINER" id -u)" = "10001"
+          test "$(docker exec "$API_CONTAINER" id -g)" = "10001"
+          docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
+            -f ops/docker-compose.production.yml exec -T backend \
+            sh -c 'touch /app/logs/.ci-write /app/aidata/.ci-persist /app/backups/.ci-write'
+          if docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
+            -f ops/docker-compose.production.yml exec -T backend \
+            sh -c 'touch /app/.ci-read-only-check' >/dev/null 2>&1; then
+            echo "Container root filesystem unexpectedly allows writes." >&2
+            exit 1
+          fi
+          test "$(docker inspect "$API_CONTAINER" --format '{{.HostConfig.ReadonlyRootfs}}')" = true
+          docker inspect "$API_CONTAINER" --format '{{json .HostConfig.CapDrop}}' | grep -q '"ALL"'
+          docker inspect "$API_CONTAINER" --format '{{json .HostConfig.PortBindings}}' | grep -q '"HostIp":"127.0.0.1"'
+          test "$(docker inspect "$API_CONTAINER" --format '{{.HostConfig.Memory}}')" = "805306368"
+
+          docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
+            -f ops/docker-compose.production.yml restart backend
+          docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
+            -f ops/docker-compose.production.yml up --detach --wait --wait-timeout 120
+          docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
+            -f ops/docker-compose.production.yml exec -T backend test -f /app/aidata/.ci-persist
+          RESPONSE="$(curl --fail --silent --show-error --max-time 5 http://127.0.0.1:18080/health)"
+          echo "$RESPONSE" | grep -q '"status":"ok"'
+          echo "Docker Compose runtime smoke test passed."
+
+      - name: Package immutable image release
+        env:
+          IMAGE_TAG: umkm-os-backend:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp ops/docker-compose.production.yml dist/compose.production.yml
+          printf '%s\n' "$IMAGE_TAG" > dist/image-reference.txt
+          docker save --output dist/umkm-os-backend-image.tar "$IMAGE_TAG"
+          (cd dist && sha256sum umkm-os-backend-image.tar compose.production.yml image-reference.txt > SHA256SUMS)
+          export COMPOSE_SHA="$(sha256sum dist/compose.production.yml | cut -d' ' -f1)"
+          python3 - <<'PY'
+          import json, os
+          info = {
+              "commit": os.environ["GITHUB_SHA"],
+              "workflow_run_id": os.environ["GITHUB_RUN_ID"],
+              "target": "linux/amd64",
+              "image": f"umkm-os-backend:{os.environ['GITHUB_SHA']}",
+              "image_user": "10001:10001",
+              "compose_sha256": os.environ["COMPOSE_SHA"],
+          }
+          with open("dist/build-info.json", "w", encoding="utf-8") as f:
+              json.dump(info, f, separators=(",", ":"))
+              f.write("\n")
+          PY
+          tar -C dist -czf "$RUNNER_TEMP/umkm-os-release.tar.gz" \
+            umkm-os-backend-image.tar compose.production.yml \
+            SHA256SUMS build-info.json image-reference.txt
+
+      - name: Upload tested Docker image release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: umkm-os-release-${{ github.sha }}
+          path: ${{ runner.temp }}/umkm-os-release.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  publish-production-release:
+    name: Publish immutable Docker release for VPS pull
+    needs: validate-build-test
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: umkm-os-production-release
+      cancel-in-progress: false
+    steps:
+      - name: Download tested artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: umkm-os-release-${{ github.sha }}
+          path: ${{ runner.temp }}/release
+      - name: Publish immutable commit release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="umkm-os-$GITHUB_SHA"
+          ARCHIVE="$RUNNER_TEMP/release/umkm-os-release.tar.gz"
+          test -s "$ARCHIVE"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release tag already exists; refusing to mutate an immutable release." >&2
+            exit 1
+          fi
+          gh release create "$TAG" "$ARCHIVE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "UMKM-OS Docker Backend $GITHUB_SHA" \
+            --notes "Immutable Linux AMD64 Docker image. Commit: $GITHUB_SHA. The VPS pulls this release over HTTPS."
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets

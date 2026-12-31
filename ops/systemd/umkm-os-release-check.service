@@ -1,0 +1,24 @@
+[Unit]
+Description=Check GitHub for a new UMKM-OS Docker release
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/umkm-os/DEPLOY_ENABLED
+ConditionPathExists=/etc/umkm-os/backend.env
+
+[Service]
+Type=oneshot
+User=umkm-deploy
+Group=umkm-deploy
+SupplementaryGroups=umkm-os
+ExecStart=/usr/local/sbin/umkm-os-check-release
+UMask=0027
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/opt/umkm-os /etc/umkm-os

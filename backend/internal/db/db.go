@@ -35,17 +35,26 @@ func Connect() {
 	Pool = pool
 	logger.Success("[db] PostgreSQL connected")
 
-	if err := migrate(ctx); err != nil {
-		fatal("[db] Gagal migrasi schema: %v", err)
+	if config.AutoMigrate() {
+		if err := migrate(ctx); err != nil {
+			fatal("[db] Gagal migrasi schema: %v", err)
+		}
+	} else {
+		logger.Info("[db] Migrasi otomatis nonaktif; kelola schema melalui migration tool lingkungan")
 	}
-	importLegacyOutlets(ctx)
-	if err := seedOwner(ctx); err != nil {
-		fatal("[db] Gagal seed owner awal: %v", err)
+
+	if config.AutoSeed() {
+		importLegacyOutlets(ctx)
+		if err := seedOwner(ctx); err != nil {
+			fatal("[db] Gagal seed owner awal: %v", err)
+		}
+		if err := seedDeveloper(ctx); err != nil {
+			fatal("[db] Gagal seed developer: %v", err)
+		}
+		warnWeakOwnerPassword(ctx)
+	} else {
+		logger.Info("[db] Bootstrap outlet/akun otomatis nonaktif")
 	}
-	if err := seedDeveloper(ctx); err != nil {
-		fatal("[db] Gagal seed developer: %v", err)
-	}
-	warnWeakOwnerPassword(ctx)
 }
 
 func fatal(format string, a ...interface{}) {
