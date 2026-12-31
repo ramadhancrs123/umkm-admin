@@ -84,7 +84,7 @@ jobs:
           TZ=Asia/Jakarta
           ENV
           chmod 600 "$WORKDIR/backend.env"
-          printf 'UMKM_OS_IMAGE_TAG=%s\nUMKM_OS_HTTP_PORT=18080\n' "$IMAGE_TAG" > "$WORKDIR/release.env"
+          printf 'UMKM_OS_IMAGE_TAG=%s\nUMKM_OS_HTTP_PORT=18080\nDB_AUTO_MIGRATE=true\nDB_AUTO_SEED=false\n' "$IMAGE_TAG" > "$WORKDIR/release.env"
           export UMKM_OS_BACKEND_ENV_FILE="$WORKDIR/backend.env"
           docker network create umkm-os-backend-net
 
@@ -121,9 +121,16 @@ jobs:
           docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
             -f ops/docker-compose.production.yml up --detach --wait --wait-timeout 180
 
+          # Bootstrap only the disposable CI schema, then validate the production startup flags.
+          printf 'UMKM_OS_IMAGE_TAG=%s\nUMKM_OS_HTTP_PORT=18080\nDB_AUTO_MIGRATE=false\nDB_AUTO_SEED=false\n' "$IMAGE_TAG" > "$WORKDIR/release.env"
+          docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
+            -f ops/docker-compose.production.yml up --detach --force-recreate --wait --wait-timeout 180
+
           API_CONTAINER="$(docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
             -f ops/docker-compose.production.yml ps -q backend)"
           test -n "$API_CONTAINER"
+          docker inspect "$API_CONTAINER" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -qx 'DB_AUTO_MIGRATE=false'
+          docker inspect "$API_CONTAINER" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -qx 'DB_AUTO_SEED=false'
           test "$(docker exec "$API_CONTAINER" id -u)" = "10001"
           test "$(docker exec "$API_CONTAINER" id -g)" = "10001"
           docker compose --project-name umkm-os-ci --env-file "$WORKDIR/release.env" \
