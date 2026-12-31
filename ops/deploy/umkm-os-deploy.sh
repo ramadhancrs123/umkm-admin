@@ -30,6 +30,9 @@ print(info.get("commit", ""))
 PY
 )"
   [[ "$ACTIVE_SHA" == "$SHA" ]] || fail "repair SHA does not match the active release"
+  if ! docker network inspect "$NETWORK_NAME" >/dev/null 2>&1; then
+    docker network create --driver bridge "$NETWORK_NAME" >/dev/null
+  fi
   healthy=false
   for attempt in $(seq 1 45); do
     if curl --silent --show-error --fail --max-time 3 "$HEALTH_URL" >/dev/null 2>&1; then
@@ -51,7 +54,7 @@ PY
   fi
   [[ "$healthy" == true ]] || fail "active Docker release remains unhealthy after repair"
   systemctl enable "$SYSTEMD_UNIT"
-  printf 'REPAIR OK: %s\\n' "$SHA"
+  printf 'REPAIR OK: %s\n' "$SHA"
   exit 0
 fi
 
@@ -61,6 +64,8 @@ ASSET_DIGEST="$2"
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || fail "commit SHA must be 40 lowercase hex characters"
 [[ "$ASSET_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "a valid GitHub SHA256 asset digest is required"
 [[ -f "$BACKEND_ENV" && ! -L "$BACKEND_ENV" ]] || fail "backend environment file is missing"
+ENV_META="$(stat -c '%u:%a' "$BACKEND_ENV")"
+[[ "$ENV_META" == "0:600" ]] || fail "backend.env must be root-owned with mode 0600"
 [[ -d "$INCOMING_DIR" && -d "$RELEASES_DIR" ]] || fail "deployment directories are missing"
 
 ARCHIVE="$INCOMING_DIR/umkm-os-$SHA.tar.gz"
